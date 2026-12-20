@@ -1,5 +1,5 @@
 import { DEFAULT_SLABS, billForUnits, validateSlabs, KARNATAKA_LT1_GRUHA_JYOTHI, gruhaJyothiBill } from "./js/tariff.js";
-import { applianceMonthlyKwh, totalDailyKwh, rankCulprits, forecast, rankedActions, meterDrift, isoDate } from "./js/forecast.js";
+import { applianceMonthlyKwh, totalDailyKwh, rankCulprits, forecast, rankedActions, rankedActionsFromCulprits, deriveForecastFromBill, meterDrift, isoDate } from "./js/forecast.js";
 import { intervalForWatts, detectBlinks, estimateWatts, classifyJump } from "./js/pulse.js";
 import { explain, pulseVerdict } from "./js/agent.js";
 import { parseBillText, BILL_FIELD_LABELS } from "./js/bill-ocr.js";
@@ -22,6 +22,7 @@ const SAMPLE = {
     { name: "Washing machine", watts: 500, hoursPerDay: 0.5, days: 15, source: "manual" },
   ],
   forecast: { unitsSoFar: 47, daysElapsed: 10, daysRemaining: 20, targetUnits: 140 },
+  forecastSource: "Forecast updated from your bill: 140 units in 30 days = 4.67 units/day. Upload or edit the bill and this forecast, graph and suggestions recalculate.",
   inference: {
     enabled: true,
     days: 30,
@@ -66,6 +67,25 @@ function load() {
   return structuredClone(SAMPLE);
 }
 function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+/* Forecast is DERIVED FROM THE BILL, never static: bill units over the
+   cycle = daily burn; units-so-far is that burn pro-rated. Called on OCR
+   apply and on any manual bill edit. */
+function syncForecastFromBill(source = "your bill") {
+  const d = deriveForecastFromBill({
+    billUnits: state.bill.units,
+    entitlementUnits: state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id ? state.gruha.entitlementUnits : 0,
+    daysElapsed: state.forecast.daysElapsed || 10,
+    daysRemaining: state.forecast.daysRemaining || 20,
+  });
+  state.forecast = { unitsSoFar: d.unitsSoFar, daysElapsed: d.daysElapsed,
+    daysRemaining: d.daysRemaining, targetUnits: d.targetUnits };
+  state.forecastSource =
+    `Forecast updated from ${source}: ${d.billUnits} units in ${d.cycleDays} days = ` +
+    `${d.burnPerDay} units/day, so ~${d.unitsSoFar} units used by day ${d.daysElapsed}. ` +
+    `Target: stay at or below ${d.targetUnits} units this cycle (editable below).`;
+  return d;
+}
+
 
 /* ---------- manual fallback expander (inside detection panel) ---------- */
 
@@ -139,7 +159,12 @@ function render() {
         inferredSplit: true,
       }
     : rankCulprits(state.appliances, state.bill.units);
-  const burn = totalDailyKwh(state.appliances);
+  const applianceBurn = totalDailyKwh(state.appliances);
+  // Burn comes from the bill-derived forecast state (units so far / days
+  // elapsed), so uploading/editing a bill moves everything below.
+  const burn = state.forecast.daysElapsed > 0
+    ? state.forecast.unitsSoFar / state.forecast.daysElapsed
+    : (state.bill.units || 0) / 30;
   const fc = forecast({
     unitsSoFar: state.forecast.unitsSoFar,
     daysElapsed: state.forecast.daysElapsed,
@@ -152,17 +177,21 @@ function render() {
     tariffPreset: state.tariffPreset,
     gruhaJyothi: { ...state.gruha, otherAdjustment: 0 },
   });
-  const actions = rankedActions(state.appliances, state.forecast.daysRemaining,
-    state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id
-      ? fc.topRate
-      : fc.crossing.status === "safe-this-cycle" ? fc.marginalRateNow : fc.topRate);
+  const rate = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id
+    ? fc.topRate
+    : fc.crossing.status === "safe-this-cycle" ? fc.marginalRateNow : fc.topRate;
+  const actions = rankedActionsFromCulprits(culprits.rows, {
+    daysRemaining: state.forecast.daysRemaining,
+    cycleDays: state.forecast.daysElapsed + state.forecast.daysRemaining,
+    ratePerUnit: rate, billUnits: state.bill.units,
+  });
   const drift = meterDrift(state.readings, burn);
 
   renderSignalStrip(fc, culprits);
   renderBill(bill, slabErr);
   renderInference(inference);
   renderCulprits(culprits);
-  renderAppliances(burn);
+  renderAppliances(applianceBurn);
   renderSlabEditor();
   renderForecast(fc, slabErr);
   renderActions(actions);
@@ -321,7 +350,7 @@ function renderAppliances(burn) {
       <span class="kwh">= ${applianceMonthlyKwh(a).toFixed(1)} units/month · source ${a.source || "manual"}</span>
     </div>`).join("");
   $("applianceSummary").innerHTML =
-    `<strong>Total burn: ${burn.toFixed(2)} units/day</strong> from this list. This burn rate drives the month-end forecast, and these entries label camera-detected load jumps.`;
+    `<strong>Total burn: ${burn.toFixed(2)} units/day</strong> from this list. For comparison only — the month-end forecast is driven by your bill (section 02). These entries label camera-detected load jumps.`;
   $("fallbackSummary").textContent = state.appliances.length
     ? `${state.appliances.length} appliances · ${burn.toFixed(2)} units/day`
     : "No appliances listed";
@@ -387,6 +416,7 @@ function renderForecast(fc, slabErr) {
       c.status === "safe-this-cycle" ? `The costly slab (${c.threshold} units) will not cross this cycle if the burn rate holds.` :
       "Only one slab is defined, so there is no costly-slab crossing.";
   }
+  if ($("forecastSource")) $("forecastSource").textContent = state.forecastSource || "";
   $("forecastOut").innerHTML = `
     <div class="readout">
       Burn rate <strong>${fc.burnPerDay} units/day</strong>
@@ -460,7 +490,8 @@ function renderReadings(drift) {
 function bindNumber(id, apply) {
   $(id).addEventListener("change", (e) => { apply(Number(e.target.value) || 0); render(); });
 }
-bindNumber("billUnits", (v) => (state.bill.units = v));
+bindNumber("billUnits", (v) => { state.bill.units = v; syncForecastFromBill("your edited bill"); });
+$("billUnits").addEventListener("input", (e) => { const v = Number(e.target.value); if (v > 0) { state.bill.units = v; syncForecastFromBill("your edited bill"); render(); } });
 bindNumber("billFixed", (v) => (state.bill.fixed = v));
 bindNumber("billOther", (v) => (state.bill.other = v));
 bindNumber("billPrinted", (v) => (state.bill.printed = v));
@@ -470,7 +501,7 @@ bindNumber("fcDaysElapsed", (v) => (state.forecast.daysElapsed = v));
 bindNumber("fcDaysRemaining", (v) => (state.forecast.daysRemaining = v));
 bindNumber("fcTarget", (v) => (state.forecast.targetUnits = v));
 bindNumber("gruhaSanctionedKw", (v) => (state.gruha.sanctionedKw = v));
-bindNumber("gruhaEntitlementUnits", (v) => (state.gruha.entitlementUnits = v));
+bindNumber("gruhaEntitlementUnits", (v) => { state.gruha.entitlementUnits = v; syncForecastFromBill("your edited bill"); });
 bindNumber("inferenceDays", (v) => (state.inference.days = Math.min(62, Math.max(1, v || 30))));
 $("inferenceToggle").addEventListener("change", (e) => {
   state.inference.enabled = e.target.checked;
@@ -482,7 +513,7 @@ $("tariffPreset").addEventListener("change", (e) => {
     // Anonymised real-bill pilot values; no identifiers.
     state.bill = { units: 140, fixed: 450, other: -2.48, printed: 574 };
     state.gruha = { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 };
-    state.forecast.targetUnits = 200;
+    syncForecastFromBill("the real-bill example");
     // Real-bill split estimate: geyser at measured pulse watts, not label.
     state.inference = {
       enabled: true,
@@ -797,11 +828,12 @@ function renderExtracted(fields) {
       <span class="src">Read from: ${escapeHtml(f.source)}</span>
     </div>`;
   }).join("");
+  const anyLow = rows.some(([key]) => fields[key].confidence === "low");
   $("billExtractedNote").textContent =
-    "Nothing has been applied yet. Energy charges, meter readings, entitlement/subsidy/chargeable units " +
-    "and reading date are shown for cross-checking; applying updates billed units, fixed charges, other " +
-    "charges and the printed total. If entitlement or subsidy units are present, the Karnataka LT-1 + " +
-    "Gruha Jyothi preset is selected. Then the breakdown, culprit ranking and forecast recalculate.";
+    (anyLow ? "Some values are low confidence — check and edit them, then Apply anyway; nothing is hidden. " : "") +
+    "Nothing has been applied yet. Press Apply and EVERYTHING recalculates from this bill: " +
+    "breakdown, appliance split, month-end forecast, graph, daily budget and suggestions. " +
+    "If entitlement or subsidy units are present, the Karnataka LT-1 + Gruha Jyothi preset is selected.";
 }
 
 $("billApplyBtn").addEventListener("click", () => {
@@ -809,7 +841,10 @@ $("billApplyBtn").addEventListener("click", () => {
     const el = document.querySelector(`[data-ocr-field="${key}"]`);
     return el && el.value !== "" ? Number(el.value) : null;
   };
-  const units = get("units"), fixed = get("fixedCharges"),
+  let units = get("units");
+  const prevR = get("previousReading"), currR = get("currentReading");
+  if (units === null && prevR !== null && currR !== null && currR > prevR) units = currR - prevR;
+  const fixed = get("fixedCharges"),
         other = get("otherCharges"), payable = get("amountPayable"),
         entitlement = get("entitlementUnits"), subsidy = get("subsidyUnits");
   if (units !== null) state.bill.units = units;
@@ -821,13 +856,14 @@ $("billApplyBtn").addEventListener("click", () => {
     state.gruha.entitlementUnits = entitlement ?? subsidy;
     if (fixed !== null && fixed > 0) state.gruha.sanctionedKw = Math.round((fixed / 150) * 10) / 10;
     state.gruha.otherAdjustment = other ?? 0;
-    state.forecast.targetUnits = 200;
     state.inference.enabled = true;
   }
+  const derived = syncForecastFromBill("your uploaded bill");
   render();
-  setBillStatus("Applied. The bill breakdown, culprit ranking and forecast now use these bill values. " +
-    "Edit any value below if the photo was misread.");
-  document.querySelector(".manual-h")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  setBillStatus(`Applied — forecast, graph and suggestions updated from this bill: ` +
+    `${derived.billUnits} units in ${derived.cycleDays} days = ${derived.burnPerDay} units/day. ` +
+    `Scroll to section 03 to see the new projection. Edit any value below if the photo was misread.`);
+  document.querySelector("#forecast")?.scrollIntoView({ behavior: "smooth", block: "start" });
 });
 $("billDiscardBtn").addEventListener("click", () => {
   billOcr.fields = null;
@@ -1000,5 +1036,6 @@ $("analyseVideo").addEventListener("click", async () => {
   btn.disabled = false;
 });
 
+syncForecastFromBill("your bill"); // never trust stale saved forecast
 render();
 

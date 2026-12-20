@@ -160,6 +160,55 @@ export function rankedActions(appliances, daysRemaining, ratePerUnit) {
   return actions.sort((x, y) => y.rupeesSaved - x.rupeesSaved).slice(0, 3);
 }
 
+
+/**
+ * Derive current-cycle forecast inputs FROM the bill itself.
+ * The bill is the ground truth for burn: billUnits over one cycle.
+ * unitsSoFar is that burn pro-rated to days elapsed, so changing the
+ * bill (OCR apply or manual edit) moves forecast, graph and budget.
+ * Target defaults to "do not exceed the last bill" (or the entitlement
+ * if that is higher); the user can still edit it afterwards.
+ */
+export function deriveForecastFromBill({ billUnits = 0, entitlementUnits = 0,
+  daysElapsed = 10, daysRemaining = 20 } = {}) {
+  const cycleDays = Math.max(1, (Number(daysElapsed) || 0) + (Number(daysRemaining) || 0));
+  const units = Math.max(0, Number(billUnits) || 0);
+  const burnPerDay = units / cycleDays;
+  return {
+    unitsSoFar: round2(burnPerDay * daysElapsed),
+    daysElapsed, daysRemaining, cycleDays,
+    burnPerDay: round2(burnPerDay),
+    targetUnits: Math.max(Number(entitlementUnits) || 0, units),
+    billUnits: units,
+  };
+}
+
+/**
+ * Suggestions priced from the ACTUAL culprit split of this bill:
+ * cutting a culprit's estimated use by 25% for the remaining days,
+ * valued at the marginal rate. Scales with the billed total, so a
+ * bigger bill produces bigger, different suggestions.
+ */
+export function rankedActionsFromCulprits(rows, { daysRemaining = 20, cycleDays = 30,
+  ratePerUnit = 0, billUnits = 0 } = {}) {
+  return (rows || [])
+    .filter((r) => r.kwh > 0)
+    .map((r) => {
+      const unitsSaved = (r.kwh / Math.max(1, cycleDays)) * daysRemaining * 0.25;
+      const unexplained = /unexplained|everything else/i.test(r.name);
+      return {
+        appliance: r.name,
+        action: unexplained
+          ? `Find the unexplained load (${r.kwh} of your ${billUnits} billed units) with a meter-pulse check, then cut it by ~25%`
+          : `Cut ${r.name} use by ~25% (it is an estimated ${r.kwh} of your ${billUnits} billed units, ${r.sharePct}%)`,
+        unitsSaved: round2(unitsSaved),
+        rupeesSaved: Math.round(unitsSaved * ratePerUnit),
+      };
+    })
+    .sort((x, y) => y.rupeesSaved - x.rupeesSaved)
+    .slice(0, 3);
+}
+
 /**
  * Drift between forecast burn and actual meter readings.
  * readings: [{ date: 'YYYY-MM-DD', reading: number }] sorted or not.

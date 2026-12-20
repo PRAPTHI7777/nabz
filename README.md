@@ -1,4 +1,4 @@
-# Nabz: Bill Ka Postmortem
+# Nabz
 
 > Winter means geyser, heater, guests and festive lights — and a January
 > bill nobody can explain. My real bill was **140 units, Rs 574**, but that
@@ -34,7 +34,7 @@ nothing changes?
 
 Nabz answers three questions with numbers, not opinions:
 
-1. **Postmortem:** which appliance actually ate the bill. A plain bill
+1. **Bill explained:** which appliance actually ate the bill. A plain bill
    only states total units, so Nabz infers the split backwards from that
    total (typical-use priors, constrained least squares), or uses manual
    hours / Pulse-measured watts — every row labelled measured, manual, or
@@ -44,32 +44,6 @@ Nabz answers three questions with numbers, not opinions:
 3. **Forecast:** when do we cross the costly slab or subsidy entitlement,
    what's the daily budget,
    and which single change saves the most rupees?
-
-## Demo flow (under 3 minutes)
-
-1. Open the app → sample bill loaded (labelled **sample**): 468 units,
-   ₹3,004. Or upload a bill photo in section 02 (choose/take photo, or
-   try the labelled sample bill image): values are read in the browser,
-   shown with confidence and source lines, and applied only after you
-   confirm. Breakdown shows where the money went. Selecting
-   **Karnataka LT-1 + Gruha Jyothi (real bill)** loads the anonymised real
-   pilot: 140 units, 54 entitlement units, 86 chargeable, ₹574 net payable.
-2. Culprit ranking: **Heater 240 units (51.3%)**, Geyser 120 (25.6%),
-   Fridge 45, Lights+TV 36, Kitchen+washing 16, inferred remainder 11 —
-   98% coverage, every row labelled measured/manual/inferred + confidence.
-   On the Karnataka real bill, **Estimate my appliance split** turns on
-   automatically: tick the appliances you have and Nabz estimates hours/day
-   and share backwards from the 140-unit total (see below).
-3. **Pulse mode:** real pilot on the builder's meter: baseline blink gap
-   5.07 s (~222 W), geyser ON gap 0.70 s (~1,607 W) — see pilot proof
-   below. The app also has a clearly-labelled simulated pulse demo.
-4. **Forecast:** 286 units in 18 days, 12 days left, target 400 →
-   projected **468.8 units, ₹3,010**, costly-slab (300) crossing in
-   **~0.92 days**, daily budget **9.5 units/day**, signal **RED**.
-   Top action: heater 1 h/day less for 12 days saves 24 units ≈ **₹192**
-   at the ₹8 top rate.
-5. Meter readings + drift; plain-English agent report of the same numbers.
-6. Tests/eval + AWS deploy-ready backend (see below).
 
 ## Features
 
@@ -81,7 +55,8 @@ Nabz answers three questions with numbers, not opinions:
   the source line it came from. Values are editable and applied only on
   confirmation — never silently. The photo is not uploaded. A labelled
   sample bill image (`sample-bill.svg`) tests the flow end to end.
-- **Bill postmortem** — bill photo, manual entry + labelled sample bill,
+- **Bill explained** — bill photo or manual entry (prefilled with the real
+  Karnataka example below),
   generic slab breakdown or Karnataka gross/subsidy/net breakdown, culprit
   ranking with source labels
   (**measured / manual / inferred**) and confidence per appliance.
@@ -105,9 +80,12 @@ Nabz answers three questions with numbers, not opinions:
   camera-detected load jumps.
 - **Pulse mode** — phone camera reads the meter impulse LED blink rate
   (imp/kWh printed on the meter) → live watts, load-jump labelling against
-  your appliance list, confidence score, graceful fallback. Plus a
-  clearly-labelled **simulated pulse demo** with heater/geyser toggles.
-- **Threshold forecast** — generic editable slabs with costly-slab crossing,
+  your appliance list, confidence score, graceful fallback. **Or upload a
+  video of your meter**: tap the LED in the clip and Nabz steps through the
+  frames, times every blink, and reports watts, blink count and confidence
+  (the video never leaves the device). Plus a clearly-labelled
+  **simulated pulse** with heater/geyser toggles.
+- **Month-end forecast** — generic editable slabs with costly-slab crossing,
   or Karnataka LT-1 + Gruha Jyothi preset with entitlement crossing plus a
   clearly labelled user-set 200-unit danger target; projected units + bill,
   daily budget, RED/AMBER/GREEN signal, ranked rupee actions.
@@ -133,16 +111,15 @@ heater off and the interval stretches; that jump (or drop) is *measured*
 proof of what the heater costs, labelled against your appliance list with
 a confidence value. No smart plug, no CT clamp, no hardware.
 
-## Sample data (labelled sample in the app)
+## Prefilled example (real bill, anonymised)
 
-Sample tariff: 0–100 units ₹3, 101–200 ₹4.5, 201–300 ₹6.5, >300 ₹8;
-fixed ₹150, other ₹110. Sample bill: **468 units = ₹3,004**
-(energy ₹2,744). Burn 15.23 units/day. Forecast sample: 286 units in
-18 days, 12 remaining, target 400 → projected 468.8 units, ₹3,010,
-crossing in ~0.92 days, daily budget 9.5 units/day, **RED**.
-All sample figures are labelled as sample in the UI; tariff is editable
-for your own DISCOM. The Karnataka preset below is separate real-bill data,
-anonymised.
+The app opens on the real Karnataka bill below — 140 units, 54 entitlement
+units, ₹574 net payable — with the appliance split estimated from that
+total and a matching month-end forecast example (47 units in the first
+10 days of the cycle). Upload your own bill photo or edit any value and
+everything recalculates. A generic editable slab tariff is also available
+in the tariff preset dropdown for other DISCOMs.
+
 ### Real bill pilot (anonymised, Karnataka MESCOM LT-1)
 
 The builder's real December bill (reading date 11-12-2026; name, address and
@@ -271,7 +248,7 @@ These exist, and Nabz does not claim to be first or only:
 
 | | Desi Utility AI Bill Explainer | Bharat Smart Services | Wattly | **Nabz** |
 |---|---|---|---|---|
-| Explains a past bill | ✅ core feature | ✅ | Partial | ✅ postmortem + slab breakdown |
+| Explains a past bill | ✅ core feature | ✅ | Partial | ✅ bill + slab breakdown |
 | Slab-crossing warning | — | — | ✅ | ✅ crossing date + daily budget + RED/AMBER/GREEN |
 | Manual meter readings | — | — | ✅ | ✅ + drift memory |
 | Appliance estimates | — | ✅ | ✅ estimates | ✅ manual presets + ranking |
@@ -285,7 +262,7 @@ read the blinking LED with an imp/kWh setting, and in India
 **WattReceipt Opto** does optical pulse sensing + bill prediction with a
 clip-on hardware sensor you buy and install. Nabz is **not first and does
 not claim to be**. The defensible difference is the combination, for an
-Indian winter home, with **no extra hardware**: last bill ka postmortem +
+Indian winter home, with **no extra hardware**: last bill explained +
 phone-camera nabz for live heater/geyser culprit proof + manual appliance
 fallback/calibration when the LED is not visible + Indian slab
 forecast/alarm before January repeats December.
@@ -312,9 +289,8 @@ median interval so one missed blink does not wreck the reading.
 3. Record 20–30 s baseline, then heater or geyser on for 20–30 s if safe
    and normally used.
 4. Compare the measured jump with the appliance label / manual entry.
-5. If the LED is inaccessible, the demo still works: manual insertion +
-   postmortem + drift. Pulse is "supported where visible", not a single
-   point of failure.
+5. If the LED is inaccessible, manual entry + bill breakdown + drift
+   still work; Pulse is supported where the LED is visible.
 
 ## Real pilot proof (20 Dec 2026, builder's home)
 
@@ -344,26 +320,6 @@ your home at your voltage, not the number printed on the label — and
 the bill is charged on actual units, not label watts.
 
 ![Real meter pilot proof](pilot-proof.png)
-
-## Limitations (honest failure cases)
-
-- **Pulse needs the LED visible:** bright sunlight, a meter inside a locked
-  box / far from home, or a dirty meter window can defeat the camera.
-  Manual appliance entry and the simulated demo are the fallbacks, and
-  confidence drops visibly when the blink rhythm is unsteady.
-- **Wrong imp/kWh = wrong watts.** The value must be read off the meter;
-  Nabz shows the formula and the assumed value rather than hiding it.
-- **Camera frame rate** limits how fast a blink can be resolved at very
-  high loads; Pulse is measured-with-confidence, not billing-grade.
-- **Tariff varies by DISCOM/state/scheme** — sample tariff is labelled
-  sample and editable; the Karnataka preset models only what the one real
-  bill shows and does not assert wider Gruha Jyothi rules. Nabz does not
-  auto-fetch your DISCOM's latest order.
-- **Backend not yet deployed** (see AWS section). Daily alarm scans the
-  readings table — fine at hackathon scale, would need a GSI/Streams
-  design at real scale.
-- Inferred remainder (11 units in the sample) is honestly labelled
-  inferred — Nabz shows the gap instead of forcing 100%.
 
 ## Roadmap
 

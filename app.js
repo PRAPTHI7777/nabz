@@ -5,35 +5,32 @@ import { explain, pulseVerdict } from "./js/agent.js";
 import { parseBillText, BILL_FIELD_LABELS } from "./js/bill-ocr.js";
 import { APPLIANCE_PRIORS, KARNATAKA_INFERENCE_DEFAULTS, buildInferenceAppliances, inferApplianceSplit } from "./js/inference.js";
 
-const STORAGE_KEY = "nabz-state-v1";
+const STORAGE_KEY = "nabz-state-v2"; // bumped: drops stale sample defaults
 const $ = (id) => document.getElementById(id);
 const inr = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
 
 const SAMPLE = {
-  bill: { units: 468, fixed: 150, other: 110, printed: 3004 },
-  tariffPreset: "generic-slabs",
+  bill: { units: 140, fixed: 450, other: -2.48, printed: 574 },
+  tariffPreset: "karnataka-lt1-gruha-jyothi",
   gruha: { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 },
   slabs: structuredClone(DEFAULT_SLABS),
   appliances: [
-    { name: "Heater", watts: 2000, hoursPerDay: 4, days: 30, source: "manual" },
-    { name: "Geyser", watts: 2000, hoursPerDay: 2, days: 30, source: "manual" },
+    { name: "Geyser", watts: 1385, hoursPerDay: 1, days: 30, source: "measured" },
     { name: "Fridge", watts: 150, hoursPerDay: 10, days: 30, source: "manual" },
-    { name: "Lights + TV", watts: 200, hoursPerDay: 6, days: 30, source: "manual" },
-    { name: "Kitchen + washing", watts: 800, hoursPerDay: 1, days: 20, source: "manual" },
+    { name: "Fans + lights", watts: 250, hoursPerDay: 5, days: 30, source: "manual" },
+    { name: "Kitchen", watts: 800, hoursPerDay: 0.5, days: 30, source: "manual" },
+    { name: "Washing machine", watts: 500, hoursPerDay: 0.5, days: 15, source: "manual" },
   ],
-  forecast: { unitsSoFar: 286, daysElapsed: 18, daysRemaining: 12, targetUnits: 400 },
+  forecast: { unitsSoFar: 47, daysElapsed: 10, daysRemaining: 20, targetUnits: 140 },
   inference: {
-    enabled: false,
+    enabled: true,
     days: 30,
     selectedIds: [...KARNATAKA_INFERENCE_DEFAULTS.selectedIds],
     wattsOverrides: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsOverrides },
     wattsSource: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsSource },
   },
   impPerKwh: 3200,
-  readings: [
-    { date: isoDate(new Date(Date.now() - 7 * 86400000)), reading: 1180 },
-    { date: isoDate(new Date()), reading: 1286 },
-  ],
+  readings: [],
 };
 
 const PRESETS = [
@@ -197,7 +194,7 @@ function renderBill(bill, slabErr) {
   const printed = Number(state.bill.printed) || 0;
   const diff = printed - bill.total;
   const isGruha = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
-  $("breakdownHeading").textContent = isGruha ? "Bill breakdown (gross, subsidy, net)" : "Slab breakdown";
+  $("breakdownHeading").textContent = isGruha ? "Bill breakdown — where the money went" : "Slab breakdown — where the money went";
   $("breakdownCol1").textContent = isGruha ? "Component" : "Slab (units)";
   $("billSummary").innerHTML = slabErr
     ? `Slab error: ${escapeHtml(slabErr)}`
@@ -324,7 +321,7 @@ function renderAppliances(burn) {
       <span class="kwh">= ${applianceMonthlyKwh(a).toFixed(1)} units/month · source ${a.source || "manual"}</span>
     </div>`).join("");
   $("applianceSummary").innerHTML =
-    `<strong>Total burn: ${burn.toFixed(2)} units/day</strong> from this list. This burn rate drives the threshold forecast, and these entries label camera-detected load jumps.`;
+    `<strong>Total burn: ${burn.toFixed(2)} units/day</strong> from this list. This burn rate drives the month-end forecast, and these entries label camera-detected load jumps.`;
   $("fallbackSummary").textContent = state.appliances.length
     ? `${state.appliances.length} appliances · ${burn.toFixed(2)} units/day`
     : "No appliances listed";
@@ -597,7 +594,7 @@ const cam = { stream: null, raf: null, roi: { x: 0.5, y: 0.5 }, samples: [], las
 $("startCam").addEventListener("click", async () => {
   if (!navigator.mediaDevices?.getUserMedia) {
     $("camReadout").innerHTML = "Camera access is not available in this browser. The manual fallback below and the simulated pulse both work without it.";
-    openFallback("Camera is unavailable here, so manual entry is open. List the appliances by hand — this list drives the culprit ranking and threshold forecast.");
+    openFallback("Camera is unavailable here, so manual entry is open. List the appliances by hand — this list drives the culprit ranking and month-end forecast.");
     return;
   }
   try {
@@ -614,7 +611,7 @@ $("startCam").addEventListener("click", async () => {
     sampleCamera();
   } catch (err) {
     $("camReadout").innerHTML = `Camera could not start (${escapeHtml(err.name || "error")}). Grant permission and retry, or use the manual fallback below.`;
-    openFallback("The camera could not start, so manual entry is open. List the appliances by hand — this list drives the culprit ranking and threshold forecast.");
+    openFallback("The camera could not start, so manual entry is open. List the appliances by hand — this list drives the culprit ranking and month-end forecast.");
   }
 });
 
@@ -828,7 +825,7 @@ $("billApplyBtn").addEventListener("click", () => {
     state.inference.enabled = true;
   }
   render();
-  setBillStatus("Applied. The postmortem, culprit ranking and forecast now use these bill values. " +
+  setBillStatus("Applied. The bill breakdown, culprit ranking and forecast now use these bill values. " +
     "Edit any value below if the photo was misread.");
   document.querySelector(".manual-h")?.scrollIntoView({ behavior: "smooth", block: "start" });
 });
@@ -887,4 +884,121 @@ $("billSampleBtn").addEventListener("click", async () => {
   }
 });
 
+
+/* ---------- uploaded meter video pulse ---------- */
+
+const pulseVid = { roi: null, url: null };
+
+$("pulseVideoFile").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (pulseVid.url) URL.revokeObjectURL(pulseVid.url);
+  pulseVid.url = URL.createObjectURL(file);
+  pulseVid.roi = null;
+  const video = $("pulseVideo");
+  video.src = pulseVid.url;
+  $("pulseVideoWrap").hidden = false;
+  $("pulseVideoMarker").hidden = true;
+  $("analyseVideo").disabled = true;
+  $("pulseVideoReadout").innerHTML =
+    `Loaded <strong>${escapeHtml(file.name)}</strong>. Pause on a clear frame and ` +
+    `<strong>tap the blinking LED</strong> in the video, then press Analyse.`;
+});
+
+$("pulseVideo").addEventListener("click", (e) => {
+  const video = $("pulseVideo");
+  if (!video.videoWidth) return;
+  const rect = video.getBoundingClientRect();
+  // object-fit: contain letterboxes the picture; map the tap into picture
+  // coordinates, ignoring taps on the black bars.
+  const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
+  const dw = video.videoWidth * scale, dh = video.videoHeight * scale;
+  const ox = (rect.width - dw) / 2, oy = (rect.height - dh) / 2;
+  const x = (e.clientX - rect.left - ox) / dw;
+  const y = (e.clientY - rect.top - oy) / dh;
+  if (x < 0 || x > 1 || y < 0 || y > 1) {
+    $("pulseVideoReadout").textContent = "That tap was on the black bar, not the picture. Tap the LED itself.";
+    return;
+  }
+  pulseVid.roi = { x, y };
+  const marker = $("pulseVideoMarker");
+  marker.hidden = false;
+  marker.style.left = `${((ox + x * dw) / rect.width) * 100}%`;
+  marker.style.top = `${((oy + y * dh) / rect.height) * 100}%`;
+  $("analyseVideo").disabled = false;
+  $("pulseVideoReadout").innerHTML =
+    "LED marked. Press <strong>Analyse LED blinks</strong> — Nabz steps through the video and times every blink.";
+});
+
+function seekVideo(video, t) {
+  return new Promise((resolve) => {
+    const done = () => { video.removeEventListener("seeked", done); resolve(); };
+    video.addEventListener("seeked", done);
+    video.currentTime = t;
+    setTimeout(done, 2000); // never hang on a stubborn codec
+  });
+}
+
+$("analyseVideo").addEventListener("click", async () => {
+  const video = $("pulseVideo");
+  if (!pulseVid.roi || !video.videoWidth) return;
+  const btn = $("analyseVideo");
+  btn.disabled = true;
+  video.pause();
+  const duration = Math.min(video.duration || 0, 60);
+  const step = 1 / 15; // sample 15 frames per second of video
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = Math.max(2, Math.round(320 * video.videoHeight / video.videoWidth));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const cx = Math.floor(pulseVid.roi.x * canvas.width);
+  const cy = Math.floor(pulseVid.roi.y * canvas.height);
+  const r = 5;
+  const samples = [];
+  try {
+    for (let t = 0; t <= duration; t += step) {
+      await seekVideo(video, t);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const img = ctx.getImageData(
+        Math.max(0, cx - r), Math.max(0, cy - r), r * 2, r * 2).data;
+      let sum = 0, n = 0;
+      for (let i = 0; i < img.length; i += 4) {
+        // Impulse LEDs are usually red: weight the red channel so a red
+        // blink stands out against a grey meter face.
+        sum += 0.65 * img[i] + 0.35 * (0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2]);
+        n++;
+      }
+      samples.push({ t: t * 1000, brightness: sum / n });
+      if (samples.length % 30 === 0) {
+        $("pulseVideoReadout").textContent =
+          `Analysing… ${Math.round((t / duration) * 100)}% of the clip scanned.`;
+      }
+    }
+  } catch (err) {
+    $("pulseVideoReadout").textContent =
+      "This browser could not read frames from that video file. Try an MP4 recording, or use the live camera above.";
+    btn.disabled = false;
+    return;
+  }
+  const { blinks, contrast } = detectBlinks(samples);
+  const est = estimateWatts(blinks, state.impPerKwh, { contrast });
+  if (est.watts === null) {
+    $("pulseVideoReadout").innerHTML =
+      `Found <strong>${blinks.length} blink${blinks.length === 1 ? "" : "s"}</strong> in ` +
+      `${duration.toFixed(0)}s (contrast ${Math.round(contrast)}). That is not enough to time the load. ` +
+      `Check the marker sits exactly on the LED, use a longer clip, and film closer so the blink is bright. ` +
+      `At low load blinks are seconds apart — that part is normal.`;
+  } else {
+    $("pulseVideoReadout").innerHTML =
+      `<strong>Load in this video: ~${est.watts.toLocaleString("en-IN")}W</strong> · ` +
+      `${est.blinkCount} blinks · blink every ${est.medianIntervalSec}s · ` +
+      `contrast ${Math.round(contrast)} · confidence <strong>${est.confidence}</strong> ` +
+      `(at ${state.impPerKwh} imp/kWh). Film again with the geyser or heater ` +
+      `switched on/off and the difference is that appliance's real watts.`;
+    $("pulseVerdict").textContent = pulseVerdict(est, null);
+  }
+  btn.disabled = false;
+});
+
 render();
+

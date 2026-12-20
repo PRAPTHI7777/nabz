@@ -210,7 +210,7 @@ export function parseBillText(text) {
   ], { exclude: /(due date|units|consumption)/ });
 
   // --- other charges: explicit line wins; otherwise duty/tax lines;
-  // otherwise derive payable - energy - fixed so the postmortem's
+  // otherwise derive payable - energy - fixed so the bill breakdown's
   // "other" bucket still reconciles with the printed total.
   if ((fields.subsidyUnits || fields.entitlementUnits) && othersAdjustment) {
     // Subsidy bills reconcile as gross - subsidy + Others adjustment.

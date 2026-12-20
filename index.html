@@ -3,9 +3,258 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Nabz: Bill Ka Postmortem</title>
+<title>Nabz</title>
 <meta name="description" content="Winter electricity bill forensics: read the meter impulse LED with your phone camera, prove which appliance caused the bill, and get warned before the costly slab crosses.">
-<link rel="stylesheet" href="styles.css">
+<style>
+/* Nabz — utility instrument aesthetic.
+   Paper background, near-black ink, hairline rules, one amber accent.
+   No gradients, no glow effects. */
+
+:root{
+  --paper:#f7f5f0;
+  --surface:#fffdf8;
+  --ink:#1a1a18;
+  --ink-2:#44423c;
+  --muted:#6f6c63;
+  --line:#ddd8cc;
+  --line-strong:#b9b3a2;
+  --accent:#b45309;          /* amber-700: heater / load */
+  --accent-fill:#d97706;     /* amber-600 */
+  --accent-tint:#fdf3e3;
+  --red:#b91c1c;
+  --red-tint:#fdf0ef;
+  --amber-sig:#92400e;
+  --amber-tint:#fdf3e3;
+  --green:#166534;
+  --green-tint:#eef6ee;
+  --radius:4px;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:var(--paper);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  font-size:15px;line-height:1.55;
+  font-variant-numeric:tabular-nums;
+}
+.wrap{max-width:1120px;margin:0 auto;padding-left:24px;padding-right:24px}
+h1,h2,h3{line-height:1.2;margin:0}
+h3{font-size:.82rem;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2);margin:28px 0 10px}
+p{margin:0}
+code{font-family:var(--mono);font-size:.85em;background:#efeadd;padding:.1em .35em;border-radius:3px}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ---------- header ---------- */
+.topbar{border-bottom:1px solid var(--line-strong);background:var(--surface)}
+.topbar-inner{display:flex;justify-content:space-between;gap:40px;padding-top:36px;padding-bottom:24px}
+.eyebrow{font-family:var(--mono);font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:8px}
+h1{font-size:clamp(1.6rem,4vw,2.3rem);font-weight:700;letter-spacing:-.01em}
+.lede{color:var(--ink-2);max-width:620px;margin-top:10px}
+.status-box{flex:none;width:288px;border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;background:var(--paper);align-self:flex-start}
+.status-label{font-family:var(--mono);font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
+.status-line{display:flex;align-items:baseline;gap:8px;padding:3px 0;font-size:.92rem}
+.status-line .k{color:var(--muted);flex:none;width:104px;font-size:.82rem}
+.status-line .v{font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;flex:none;align-self:center}
+.dot.red{background:var(--red)} .dot.amber{background:var(--accent-fill)} .dot.green{background:var(--green)}
+.sample-note{padding-top:10px;padding-bottom:12px;font-size:.85rem;color:var(--muted);border-top:1px solid var(--line)}
+
+/* ---------- panels ---------- */
+main{padding-top:32px;padding-bottom:8px;display:grid;gap:28px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:30px}
+.panel-head{border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:22px}
+.panel-head h2{font-size:1.3rem;font-weight:700;display:flex;align-items:baseline;gap:10px}
+.step{font-family:var(--mono);font-size:.8rem;color:var(--accent);font-weight:600}
+.panel-sub{color:var(--muted);font-size:.9rem;margin-top:4px}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:start}
+.note{color:var(--muted);font-size:.88rem}
+.readout{border-left:3px solid var(--accent-fill);background:transparent;
+  padding:4px 0 4px 16px;margin:20px 0;font-size:.95rem}
+.readout:empty{display:none}
+.verdict{font-weight:600;margin:10px 0}
+.verdict:empty{display:none}
+
+/* ---------- detection ---------- */
+.detect-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:36px;align-items:start}
+.detect-main h3,.detect-side h3{margin-top:0}
+.camera-wrap{position:relative;background:#111110;border:1px solid var(--ink);border-radius:var(--radius);
+  overflow:hidden;aspect-ratio:4/3;max-height:400px}
+.camera-wrap video{width:100%;height:100%;object-fit:cover;display:block}
+.cam-placeholder{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:4px;color:#cfcabd;text-align:center;padding:16px}
+.cam-placeholder span{font-family:var(--mono);font-size:.8rem;letter-spacing:.12em;text-transform:uppercase}
+.cam-placeholder small{color:#8f8b7d;font-size:.82rem}
+.roi{position:absolute;width:56px;height:56px;border:2px solid var(--accent-fill);border-radius:50%;
+  transform:translate(-50%,-50%);pointer-events:none}
+.demo-box{border-top:1px solid var(--line);padding-top:20px;margin-top:24px}
+.pulse-stage{display:flex;gap:16px;align-items:center;margin:12px 0}
+.led{width:26px;height:26px;border-radius:50%;flex:none;background:#e7e0cd;border:2px solid var(--line-strong)}
+.led.on{background:var(--accent-fill);border-color:var(--accent)}
+.big-watts{font-size:2.4rem;font-weight:700;letter-spacing:-.01em}
+.big-watts small{font-size:.82rem;color:var(--muted);font-weight:400}
+.jump{font-weight:600;color:var(--accent);min-height:1.4em;font-size:.93rem}
+
+/* ---------- manual fallback (subordinate, inside detection) ---------- */
+.fallback{margin-top:32px;border-top:1px solid var(--line);padding-top:18px}
+.fallback-toggle{
+  width:100%;display:flex;align-items:center;gap:12px;text-align:left;cursor:pointer;
+  background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);
+  padding:12px 14px;font:inherit;font-weight:600;color:var(--ink-2);font-size:.93rem;
+}
+.fallback-toggle:hover{border-color:var(--line-strong)}
+.fallback-summary{margin-left:auto;font-weight:400;color:var(--muted);font-size:.86rem;text-align:right}
+.chev{flex:none;width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);
+  transform:rotate(45deg);transition:transform .15s}
+.fallback-toggle[aria-expanded="true"] .chev{transform:rotate(225deg)}
+#manualFallback{padding:16px 2px 2px}
+.presets{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.presets button{background:var(--surface);color:var(--ink-2);border:1px solid var(--line);
+  border-radius:999px;padding:5px 12px;cursor:pointer;font:inherit;font-size:.86rem}
+.presets button:hover{border-color:var(--accent);color:var(--accent)}
+.appliance{display:grid;grid-template-columns:1.5fr .8fr .8fr .7fr auto;gap:10px;align-items:end;
+  padding:10px 0;border-bottom:1px solid var(--line)}
+.appliance .kwh{grid-column:1/-1;color:var(--muted);font-size:.86rem}
+.icon-btn{background:transparent;border:1px solid var(--line);color:var(--muted);
+  border-radius:var(--radius);width:34px;height:38px;cursor:pointer;font-size:.95rem}
+.icon-btn:hover{color:var(--red);border-color:var(--red)}
+
+/* ---------- forms & buttons ---------- */
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;align-items:end;margin:6px 0}
+.field{display:grid;gap:5px;font-size:.86rem;color:var(--ink-2);font-weight:550}
+.field small{color:var(--muted);font-weight:400;font-size:.78rem}
+input{background:#fff;border:1px solid var(--line-strong);border-radius:var(--radius);color:var(--ink);
+  padding:10px 12px;font:inherit;font-size:.95rem;width:100%}
+input:focus{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+.btn{background:var(--surface);color:var(--ink);border:1px solid var(--line-strong);
+  border-radius:var(--radius);padding:10px 18px;font:inherit;font-weight:600;font-size:.92rem;cursor:pointer}
+.btn:hover{border-color:var(--ink)}
+.btn.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+.btn.primary:hover{background:#000}
+.btn.toggle[aria-pressed="true"]{background:var(--accent-tint);border-color:var(--accent);color:var(--accent)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn-row{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}
+
+/* ---------- tables, culprits, badges ---------- */
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.93rem}
+th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:600;font-size:.8rem;letter-spacing:.04em;text-transform:uppercase}
+.badge{display:inline-block;padding:1px 7px;border:1px solid;border-radius:999px;
+  font-family:var(--mono);font-size:.68rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;vertical-align:1px}
+.badge.measured{color:var(--green);border-color:var(--green);background:var(--green-tint)}
+.badge.manual{color:var(--amber-sig);border-color:var(--accent-fill);background:var(--amber-tint)}
+.badge.inferred{color:var(--muted);border-color:var(--line-strong);background:var(--paper)}
+.badge.demo{color:var(--red);border-color:var(--red);background:var(--red-tint)}
+.culprit{padding:14px 0;border-bottom:1px solid var(--line)}
+.culprit:last-of-type{border-bottom:0}
+.culprit-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.culprit-head .meta{color:var(--muted);font-size:.88rem}
+.bar{height:6px;background:#ece7da;border-radius:3px;overflow:hidden;margin-top:6px}
+.bar>div{height:100%;background:var(--accent-fill);transition:width .3s}
+.bar>div.inferred{background:#b9b3a2}
+.bar>div.measured{background:var(--green)}
+
+/* ---------- forecast / readings / agent ---------- */
+.slab-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}
+#forecastChart{width:100%;height:auto;background:transparent;margin-top:20px}
+.actions{margin:0;padding-left:20px}
+.actions li{margin:6px 0}
+.actions .save{color:var(--green);font-weight:650}
+.reading-row{display:flex;justify-content:space-between;align-items:center;gap:10px;
+  padding:8px 0;border-bottom:1px solid var(--line)}
+.agent-lines{margin:0;padding-left:18px}
+.agent-lines li{margin:8px 0}
+.meta-panel h2{font-size:.82rem;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2)}
+.links{padding-left:18px;color:var(--ink-2)}
+.links li{margin:5px 0}
+footer{padding-top:24px;padding-bottom:48px;color:var(--muted);font-size:.87rem}
+
+/* ---------- responsive ---------- */
+@media (max-width:860px){
+  .two-col,.detect-grid{grid-template-columns:1fr}
+  .topbar-inner{flex-direction:column;gap:16px}
+  .status-box{width:100%}
+}
+@media (max-width:560px){
+  .panel{padding:20px}
+  .wrap{padding-left:16px;padding-right:16px}
+  .appliance{grid-template-columns:1fr 1fr}
+  .fallback-summary{display:none}
+  .pulse-stage{align-items:flex-start}
+}
+
+/* ---------- bill photo upload + OCR confirmation ---------- */
+.bill-upload{margin-bottom:8px}
+.upload-h{margin-top:0;font-size:.95rem;letter-spacing:0;text-transform:none;color:var(--ink)}
+.dropzone{border:1.5px dashed var(--line-strong);border-radius:var(--radius);
+  padding:28px 20px;text-align:center;display:grid;justify-items:center;gap:6px;
+  background:var(--paper);cursor:pointer;margin-top:16px}
+.dropzone:hover,.dropzone:focus-visible{border-color:var(--accent)}
+.dropzone.dragover{border-color:var(--accent);background:var(--accent-tint)}
+.dropzone-title{font-weight:650;font-size:1.02rem}
+.upload-actions{justify-content:center;margin:8px 0 0}
+.upload-preview{display:flex;gap:20px;margin-top:20px;align-items:flex-start}
+.upload-preview img{width:132px;max-height:176px;object-fit:contain;border:1px solid var(--line);
+  border-radius:var(--radius);background:#fff;flex:none}
+.upload-file{font-weight:600;word-break:break-all}
+.progress{height:6px;background:#ece7da;border-radius:3px;overflow:hidden;margin:12px 0;max-width:320px}
+.progress>div{height:100%;width:0;background:var(--accent-fill);transition:width .25s}
+.sample-bill-note{margin-top:16px}
+.link-btn{background:none;border:0;padding:0;font:inherit;color:var(--accent);
+  text-decoration:underline;cursor:pointer}
+.manual-h{margin-top:32px}
+.extracted-row{display:grid;grid-template-columns:1fr 130px;gap:8px 16px;align-items:center;
+  padding:12px 0;border-bottom:1px solid var(--line)}
+.extracted-row:last-of-type{border-bottom:0}
+.extracted-row .src{grid-column:1/-1;color:var(--muted);font-size:.82rem;
+  font-family:var(--mono);word-break:break-word}
+.conf{font-family:var(--mono);font-size:.68rem;font-weight:600;letter-spacing:.06em;
+  text-transform:uppercase;padding:1px 7px;border:1px solid;border-radius:999px;margin-left:8px}
+.conf.high{color:var(--green);border-color:var(--green);background:var(--green-tint)}
+.conf.medium{color:var(--amber-sig);border-color:var(--accent-fill);background:var(--amber-tint)}
+.conf.low{color:var(--red);border-color:var(--red);background:var(--red-tint)}
+
+/* ---------- expanders (secondary controls) ---------- */
+.expander{margin-top:24px;border-top:1px solid var(--line);padding-top:16px}
+.expander summary{cursor:pointer;font-weight:650;font-size:.92rem;color:var(--ink-2);
+  list-style:none;display:flex;gap:10px;align-items:baseline}
+.expander summary::-webkit-details-marker{display:none}
+.expander summary::after{content:"";margin-left:auto;width:8px;height:8px;flex:none;
+  border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg)}
+.expander[open] summary::after{transform:rotate(225deg)}
+.summary-note{font-weight:400;color:var(--muted);font-size:.85rem}
+.expander .readout{margin-bottom:0}
+@media (max-width:560px){
+  .upload-preview{flex-direction:column}
+  .extracted-row{grid-template-columns:1fr 110px}
+  .dropzone{padding:22px 14px}
+}
+
+select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: inherit; font: inherit; }
+
+/* ---------- appliance-split inference ---------- */
+.inference-box{margin-top:28px;border-top:1px solid var(--line);padding-top:20px}
+.inference-toggle{display:flex;gap:12px;align-items:flex-start;cursor:pointer;font-size:.95rem}
+.inference-toggle input{width:18px;height:18px;flex:none;margin-top:3px;accent-color:var(--accent)}
+.inference-toggle small{display:block;color:var(--muted);font-size:.87rem;margin-top:3px}
+#inferencePanel{margin-top:16px}
+.inference-app{display:grid;grid-template-columns:auto 1fr 110px;gap:10px;align-items:center;
+  padding:9px 0;border-bottom:1px solid var(--line)}
+.inference-app label{display:flex;gap:9px;align-items:baseline;cursor:pointer;font-size:.93rem}
+.inference-app input[type="checkbox"]{width:16px;height:16px;accent-color:var(--accent)}
+.inference-app .prior-note{color:var(--muted);font-size:.82rem}
+.inference-app .watts-field{display:grid;gap:2px;font-size:.78rem;color:var(--muted)}
+.inference-app .watts-field input{padding:6px 8px;font-size:.9rem}
+.inference-app.off{opacity:.45}
+#inferenceResult{margin-top:18px}
+#inferenceResult .range{color:var(--muted);font-size:.85rem;white-space:nowrap}
+@media (max-width:560px){
+  .inference-app{grid-template-columns:auto 1fr 92px}
+}
+
+</style>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%231a1a18'/><polyline points='3,16 10,16 13,7 17,25 20,16 29,16' fill='none' stroke='%23d97706' stroke-width='2.5'/></svg>">
 </head>
 <body>
@@ -14,7 +263,7 @@
   <div class="wrap topbar-inner">
     <div>
       <p class="eyebrow">Winter electricity bill forensics</p>
-      <h1>Nabz: Bill Ka Postmortem</h1>
+      <h1>Nabz</h1>
       <p class="lede">Heater and geyser loads push the winter bill past a costly slab — or past a subsidy entitlement.
       This instrument proves which appliance did it — from the meter's own pulse —
       and warns before the costly threshold crosses. No smart plug, no extra hardware.</p>
@@ -25,8 +274,9 @@
     </div>
   </div>
   <div class="wrap sample-note">
-    Sample bill data is loaded and labelled. Upload your own bill photo in
-    section 02, or edit the values — every number recalculates live.
+    Prefilled with one real example bill (Karnataka, 140 units, ₹574) so
+    every number below is real, not made up. Upload your own bill photo in
+    section 02, or edit any value — everything recalculates live.
     Data stays in this browser (localStorage).
   </div>
 </header>
@@ -62,6 +312,22 @@
         <p class="note">Honest timing: at 3200 imp/kWh a 180W baseline pulses every 6.25s;
         with a heater running (~2180W) every ~0.52s. Low load means a slow pulse — the
         readout shows the wait instead of inventing instant watts.</p>
+
+        <h3 style="margin-top:28px">Or upload a meter video</h3>
+        <p class="note">Already filmed your meter? Upload that video, tap the
+        blinking LED in the frame, then analyse. Nabz reads the blink gaps
+        frame by frame and converts them to watts. The video stays on this
+        device — it is not uploaded anywhere.</p>
+        <div class="btn-row">
+          <label class="btn primary" for="pulseVideoFile">Upload meter video</label>
+          <input type="file" id="pulseVideoFile" accept="video/*" hidden>
+          <button id="analyseVideo" class="btn" disabled>Analyse LED blinks</button>
+        </div>
+        <div class="camera-wrap" id="pulseVideoWrap" hidden>
+          <video id="pulseVideo" playsinline muted controls style="object-fit:contain;cursor:crosshair"></video>
+          <div id="pulseVideoMarker" class="roi" hidden></div>
+        </div>
+        <div id="pulseVideoReadout" class="readout">No video yet. Upload a clip of the meter LED blinking (10–30 seconds is ideal).</div>
       </div>
 
       <div class="detect-side">
@@ -118,11 +384,11 @@
   </section>
 
   <div class="two-col">
-    <!-- ============ 02 · BILL POSTMORTEM ============ -->
-    <section class="panel" id="postmortem" aria-labelledby="postmortem-h">
+    <!-- ============ 02 · YOUR BILL ============ -->
+    <section class="panel" id="bill" aria-labelledby="bill-h">
       <div class="panel-head">
-        <h2 id="postmortem-h"><span class="step">02</span> Bill postmortem</h2>
-        <p class="panel-sub">What last month's bill was made of, and which appliance caused it.</p>
+        <h2 id="bill-h"><span class="step">02</span> Your bill, explained</h2>
+        <p class="panel-sub">What last month's bill was made of, and which appliance caused it. The <strong>bill breakdown</strong> below simply splits your bill into its parts: units inside your subsidy entitlement, units charged at the full rate, fixed charges, tax, and the subsidy subtracted at the end. (On a slab tariff it splits the bill by price bands instead — first units cheap, later units costly.)</p>
       </div>
 
       <div class="bill-upload" id="billUpload">
@@ -160,13 +426,13 @@
           <div id="billExtractedFields"></div>
           <p class="note" id="billExtractedNote"></p>
           <div class="btn-row">
-            <button type="button" class="btn primary" id="billApplyBtn">Apply to postmortem</button>
+            <button type="button" class="btn primary" id="billApplyBtn">Apply these values</button>
             <button type="button" class="btn" id="billDiscardBtn">Discard</button>
           </div>
         </div>
         <p class="note sample-bill-note">No bill handy?
           <button type="button" class="link-btn" id="billSampleBtn">Try the sample bill image</button>
-          or <a href="sample-bill.svg" download>download it</a> (labelled sample).</p>
+          or <a href="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22800%22%20height%3D%221060%22%20viewBox%3D%220%200%20800%201060%22%3E%0A%20%20%3Crect%20width%3D%22800%22%20height%3D%221060%22%20fill%3D%22%23ffffff%22/%3E%0A%20%20%3Crect%20x%3D%2224%22%20y%3D%2224%22%20width%3D%22752%22%20height%3D%221012%22%20fill%3D%22none%22%20stroke%3D%22%231a1a18%22%20stroke-width%3D%223%22/%3E%0A%20%20%3Ctext%20x%3D%22400%22%20y%3D%2284%22%20text-anchor%3D%22middle%22%20font-family%3D%22Arial%2C%20sans-serif%22%20font-size%3D%2234%22%20font-weight%3D%22bold%22%20fill%3D%22%231a1a18%22%3ESAMPLE%20ELECTRICITY%20BILL%3C/text%3E%0A%20%20%3Ctext%20x%3D%22400%22%20y%3D%22122%22%20text-anchor%3D%22middle%22%20font-family%3D%22Arial%2C%20sans-serif%22%20font-size%3D%2220%22%20fill%3D%22%2344423c%22%3ESample%20data%20for%20testing%20bill%20photo%20reading%20-%20not%20a%20real%20bill%3C/text%3E%0A%20%20%3Cline%20x1%3D%2256%22%20y1%3D%22150%22%20x2%3D%22744%22%20y2%3D%22150%22%20stroke%3D%22%231a1a18%22%20stroke-width%3D%222%22/%3E%0A%20%20%3Cg%20font-family%3D%22Arial%2C%20sans-serif%22%20font-size%3D%2227%22%20fill%3D%22%231a1a18%22%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22216%22%3EBilling%20Period%3A%2001/12/2026%20to%2031/12/2026%3C/text%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22282%22%3EPrevious%20Reading%3A%201286%3C/text%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22348%22%3ECurrent%20Reading%3A%201754%3C/text%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22414%22%3EUnits%20Consumed%3A%20468%3C/text%3E%0A%20%20%20%20%3Cline%20x1%3D%2256%22%20y1%3D%22458%22%20x2%3D%22744%22%20y2%3D%22458%22%20stroke%3D%22%23b9b3a2%22%20stroke-width%3D%222%22/%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22524%22%3EEnergy%20Charges%3A%20Rs%202744.00%3C/text%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22590%22%3EFixed%20Charges%3A%20Rs%20150.00%3C/text%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22656%22%3EOther%20Charges%3A%20Rs%20110.00%3C/text%3E%0A%20%20%20%20%3Cline%20x1%3D%2256%22%20y1%3D%22700%22%20x2%3D%22744%22%20y2%3D%22700%22%20stroke%3D%22%231a1a18%22%20stroke-width%3D%222%22/%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22776%22%20font-size%3D%2234%22%20font-weight%3D%22bold%22%3EAmount%20Payable%3A%20Rs%203004.00%3C/text%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22852%22%20font-size%3D%2222%22%20fill%3D%22%2344423c%22%3EDue%20Date%3A%2015/01/2027%3C/text%3E%0A%20%20%20%20%3Ctext%20x%3D%2264%22%20y%3D%22912%22%20font-size%3D%2222%22%20fill%3D%22%2344423c%22%3ETariff%3A%20Domestic%20-%20sample%20slab%20rates%20apply%3C/text%3E%0A%20%20%3C/g%3E%0A%3C/svg%3E%0A" download>download it</a> (labelled sample).</p>
       </div>
       <h3 class="manual-h">Tariff preset</h3>
       <label class="field">Tariff model
@@ -191,7 +457,7 @@
         <label class="field">Printed bill total (₹) <input id="billPrinted" type="number" min="0" step="1"></label>
       </div>
       <div id="billSummary" class="readout"></div>
-      <h3 id="breakdownHeading">Slab breakdown</h3>
+      <h3 id="breakdownHeading">Bill breakdown — where the money went</h3>
       <div class="table-wrap"><table id="slabTable">
         <thead><tr><th id="breakdownCol1">Slab (units)</th><th>Units</th><th>Rate ₹/unit</th><th>Amount</th></tr></thead>
         <tbody></tbody>
@@ -231,8 +497,8 @@
     <!-- ============ 03 · SLAB FORECAST ============ -->
     <section class="panel" id="forecast" aria-labelledby="forecast-h">
       <div class="panel-head">
-        <h2 id="forecast-h"><span class="step">03</span> Threshold forecast</h2>
-        <p class="panel-sub">Where this billing cycle lands, and when the costly slab or subsidy entitlement crosses.</p>
+        <h2 id="forecast-h"><span class="step">03</span> Month-end forecast</h2>
+        <p class="panel-sub">Plain version: <strong>if you keep using electricity at your current daily rate, how many units and rupees will this month end at?</strong> It also shows when you cross your subsidy entitlement (or the costly slab), and the daily unit budget that keeps you under your target. Prefilled example: 47 units used in the first 10 days of the cycle.</p>
       </div>
       <div class="form-grid">
         <label class="field">Units so far this cycle <input id="fcUnitsSoFar" type="number" min="0" step="1"></label>
@@ -289,17 +555,2111 @@
       <li>Docs: <a href="README.md">README</a> · <a href="DEMO_SCRIPT.md">Demo script</a> · <a href="ARCHITECTURE.md">Architecture</a></li>
     </ul>
     <div class="btn-row">
-      <button id="resetSample" class="btn">Reset sample data</button>
+      <button id="resetSample" class="btn">Reset to real-bill example</button>
       <button id="exportJson" class="btn">Export data as JSON</button>
     </div>
   </section>
 </main>
 
 <footer class="wrap">
-  <p>Sample and demo data are labelled. Tariffs vary by state and scheme — use the preset that matches your bill, or edit the generic slabs.
+  <p>The prefilled bill is one real anonymised example; the simulated pulse is labelled demo. Tariffs vary by state and scheme — use the preset that matches your bill, or edit the generic slabs.
   Pulse readings are estimates, not a certified meter.</p>
 </footer>
 
-<script type="module" src="app.js"></script>
+<script>
+"use strict";
+/* ===== js/tariff.js (inlined) ===== */
+// Tariff engine — deterministic slab maths. No LLM decides any number here.
+// A slab is { upTo: number|null, rate: ₹/unit }. upTo=null means "above previous".
+
+const DEFAULT_SLABS = [
+  { upTo: 100, rate: 3.0 },
+  { upTo: 200, rate: 4.5 },
+  { upTo: 300, rate: 6.5 },
+  { upTo: null, rate: 8.0 },
+];
+
+function validateSlabs(slabs) {
+  if (!Array.isArray(slabs) || slabs.length === 0) return "Add at least one slab.";
+  let prev = 0;
+  for (let i = 0; i < slabs.length; i++) {
+    const s = slabs[i];
+    if (!(s.rate >= 0)) return `Slab ${i + 1}: rate must be 0 or more.`;
+    if (s.upTo !== null) {
+      if (!(s.upTo > prev)) return `Slab ${i + 1}: upper limit must increase.`;
+      prev = s.upTo;
+    } else if (i !== slabs.length - 1) {
+      return "Only the last slab can be open-ended (no upper limit).";
+    }
+  }
+  return null;
+}
+
+/** Full bill for `units`, with per-slab breakdown. */
+function billForUnits(units, slabs = DEFAULT_SLABS, fixedCharges = 0, otherCharges = 0) {
+  const u = Math.max(0, Number(units) || 0);
+  const breakdown = [];
+  let lower = 0;
+  let energyCharge = 0;
+  for (const slab of slabs) {
+    const upper = slab.upTo === null ? Infinity : slab.upTo;
+    const inSlab = Math.max(0, Math.min(u, upper) - lower);
+    const amount = inSlab * slab.rate;
+    if (inSlab > 0 || u === 0) {
+      breakdown.push({
+        from: lower,
+        to: slab.upTo,
+        units: round2(inSlab),
+        rate: slab.rate,
+        amount: round2(amount),
+      });
+    }
+    energyCharge += amount;
+    lower = upper;
+    if (u <= upper) break;
+  }
+  const total = energyCharge + (Number(fixedCharges) || 0) + (Number(otherCharges) || 0);
+  return {
+    units: round2(u),
+    breakdown,
+    energyCharge: round2(energyCharge),
+    fixedCharges: Number(fixedCharges) || 0,
+    otherCharges: Number(otherCharges) || 0,
+    total: round2(total),
+    effectiveRate: u > 0 ? round2(total / u) : 0,
+  };
+}
+
+/** ₹/unit charged for the *next* unit at the given consumption level. */
+function marginalRate(units, slabs = DEFAULT_SLABS) {
+  for (const slab of slabs) {
+    if (slab.upTo === null || units < slab.upTo) return slab.rate;
+  }
+  return slabs[slabs.length - 1].rate;
+}
+
+/**
+ * The "costly slab" threshold: start of the most expensive slab.
+ * Crossing it means every further unit is billed at the top rate.
+ */
+function costlySlabThreshold(slabs = DEFAULT_SLABS) {
+  if (slabs.length < 2) return null;
+  const secondLast = slabs[slabs.length - 2];
+  return secondLast.upTo; // may be null only if malformed
+}
+
+function round2(n) {
+  const r = Math.round((Number(n) || 0) * 100) / 100;
+  return r === 0 ? 0 : r; // avoid -0 in totals at the entitlement edge
+}
+
+
+// Karnataka LT-1 + Gruha Jyothi preset, modelled from one anonymised
+// real MESCOM bill (reading date 11-12-2026). This encodes only what that
+// bill shows: flat energy/FPPCA/P&G rates, fixed charge per sanctioned kW,
+// 9% tax on the energy charge, and a subsidy covering fixed charges plus
+// the entitlement units. It does not assert wider scheme rules.
+const KARNATAKA_LT1_GRUHA_JYOTHI = Object.freeze({
+  id: "karnataka-lt1-gruha-jyothi",
+  label: "Karnataka LT-1 + Gruha Jyothi (real bill)",
+  sanctionedKw: 3,
+  entitlementUnits: 54,
+  fixedPerKw: 150,
+  energyRate: 5.8,
+  fppcaRate: 0.03,
+  pgSurchargeRate: 0.35,
+  taxRate: 0.09, // on energy charge only, per the bill arithmetic
+  dangerThresholdUnits: 200, // user-set warning target, not a verified scheme rule
+});
+
+function gruhaJyothiBill(units, options = {}) {
+  const cfg = { ...KARNATAKA_LT1_GRUHA_JYOTHI, ...options };
+  const u = Math.max(0, Number(units) || 0);
+  const sanctionedKw = Math.max(0, Number(cfg.sanctionedKw) || 0);
+  const entitlementUnits = Math.max(0, Number(cfg.entitlementUnits) || 0);
+  const subsidyUnits = Math.min(u, entitlementUnits);
+  const chargeableUnits = Math.max(0, u - entitlementUnits);
+  const fixedCharges = sanctionedKw * cfg.fixedPerKw;
+  const energyCharge = u * cfg.energyRate;
+  const fppca = u * cfg.fppcaRate;
+  const pgSurcharge = u * cfg.pgSurchargeRate;
+  const tax = energyCharge * cfg.taxRate;
+  const grossSubtotal = fixedCharges + energyCharge + fppca + pgSurcharge + tax;
+
+  const subsidyBreakdown = [
+    { label: "Fixed charges subsidy", units: sanctionedKw, rate: cfg.fixedPerKw, amount: round2(fixedCharges) },
+    { label: "Energy subsidy", units: round2(subsidyUnits), rate: cfg.energyRate, amount: round2(subsidyUnits * cfg.energyRate) },
+    { label: "FPPCA subsidy", units: round2(subsidyUnits), rate: cfg.fppcaRate, amount: round2(subsidyUnits * cfg.fppcaRate) },
+    { label: "P&G surcharge subsidy", units: round2(subsidyUnits), rate: cfg.pgSurchargeRate, amount: round2(subsidyUnits * cfg.pgSurchargeRate) },
+    { label: "Tax subsidy", units: round2(subsidyUnits), rate: round2(cfg.energyRate * cfg.taxRate), amount: round2(subsidyUnits * cfg.energyRate * cfg.taxRate) },
+  ];
+  const subsidy = subsidyBreakdown.reduce((sum, r) => sum + r.amount, 0);
+  const otherAdjustment = Number(cfg.otherAdjustment) || 0;
+  const billAmount = grossSubtotal - subsidy;
+  const total = billAmount + otherAdjustment;
+  const breakdown = [
+    { label: "Fixed charges", units: sanctionedKw, rate: cfg.fixedPerKw, amount: round2(fixedCharges) },
+    { label: "Energy charges", units: round2(u), rate: cfg.energyRate, amount: round2(energyCharge) },
+    { label: "FPPCA", units: round2(u), rate: cfg.fppcaRate, amount: round2(fppca) },
+    { label: "P&G surcharge", units: round2(u), rate: cfg.pgSurchargeRate, amount: round2(pgSurcharge) },
+    { label: "Tax (9% of energy)", units: round2(u), rate: round2(cfg.energyRate * cfg.taxRate), amount: round2(tax) },
+    { label: "Gruha Jyothi subsidy", units: round2(subsidyUnits), rate: null, amount: round2(-subsidy) },
+  ];
+  if (otherAdjustment) breakdown.push({ label: "Other adjustment", units: null, rate: null, amount: round2(otherAdjustment) });
+  return {
+    preset: cfg.id,
+    units: round2(u),
+    sanctionedKw,
+    entitlementUnits,
+    subsidyUnits: round2(subsidyUnits),
+    chargeableUnits: round2(chargeableUnits),
+    breakdown,
+    subsidyBreakdown,
+    energyCharge: round2(energyCharge),
+    fppca: round2(fppca),
+    pgSurcharge: round2(pgSurcharge),
+    tax: round2(tax),
+    fixedCharges: round2(fixedCharges),
+    otherCharges: round2(otherAdjustment),
+    grossSubtotal: round2(grossSubtotal),
+    subsidy: round2(subsidy),
+    billAmount: round2(billAmount),
+    total: round2(total),
+    payableRounded: Math.round(total),
+    effectiveRate: u > 0 ? round2(total / u) : 0,
+    marginalRateBeyondEntitlement: round2(cfg.energyRate + cfg.fppcaRate + cfg.pgSurchargeRate + cfg.energyRate * cfg.taxRate),
+  };
+}
+
+function gruhaJyothiMarginalRate(units, options = {}) {
+  const cfg = { ...KARNATAKA_LT1_GRUHA_JYOTHI, ...options };
+  return (Number(units) || 0) < cfg.entitlementUnits
+    ? 0
+    : round2(cfg.energyRate + cfg.fppcaRate + cfg.pgSurchargeRate + cfg.energyRate * cfg.taxRate);
+}
+
+/* ===== js/forecast.js (inlined) ===== */
+// Forecast + culprit engine — deterministic. See tests/engine.test.mjs.
+
+/** Monthly energy for one appliance entry. */
+function applianceMonthlyKwh(a) {
+  return ((Number(a.watts) || 0) * (Number(a.hoursPerDay) || 0) * (Number(a.days) || 0)) / 1000;
+}
+
+/** Average daily energy, normalised over a 30-day cycle. */
+function applianceDailyKwh(a, cycleDays = 30) {
+  return applianceMonthlyKwh(a) / cycleDays;
+}
+
+function totalDailyKwh(appliances, cycleDays = 30) {
+  return appliances.reduce((sum, a) => sum + applianceDailyKwh(a, cycleDays), 0);
+}
+
+/**
+ * Rank appliances as bill culprits against the actual billed units.
+ * source: 'measured' (Pulse) | 'manual' (user entry) — remainder is 'inferred'.
+ * Confidence reflects how much of the bill the listed appliances explain.
+ */
+function rankCulprits(appliances, billedUnits) {
+  const rows = appliances
+    .map((a) => ({
+      name: a.name,
+      kwh: round2(applianceMonthlyKwh(a)),
+      source: a.source === "measured" ? "measured" : "manual",
+      watts: Number(a.watts) || 0,
+      hoursPerDay: Number(a.hoursPerDay) || 0,
+    }))
+    .sort((x, y) => y.kwh - x.kwh);
+  const explained = rows.reduce((s, r) => s + r.kwh, 0);
+  const remainder = Math.max(0, (Number(billedUnits) || 0) - explained);
+  if (remainder > 0.5) {
+    rows.push({ name: "Everything else (unlisted / standby)", kwh: round2(remainder), source: "inferred", watts: 0, hoursPerDay: 0 });
+  }
+  rows.sort((x, y) => y.kwh - x.kwh); // a dominant inferred remainder must rank first, not hide last
+  const total = Math.max(1, Number(billedUnits) || explained || 1);
+  const coverage = billedUnits > 0 ? Math.min(1, explained / billedUnits) : 0;
+  for (const r of rows) {
+    r.sharePct = round2((r.kwh / total) * 100);
+    r.confidence =
+      r.source === "measured" ? "high" :
+      r.source === "manual" ? (coverage >= 0.8 ? "medium-high" : coverage >= 0.5 ? "medium" : "low") :
+      "low";
+  }
+  return { rows, explainedKwh: round2(explained), remainderKwh: round2(remainder), coverage: round2(coverage) };
+}
+
+/**
+ * Slab forecast for the current cycle.
+ * input: { unitsSoFar, daysElapsed, daysRemaining, burnPerDay, slabs,
+ *          fixedCharges, otherCharges, targetUnits, today (Date) }
+ */
+function crossingFor(threshold, unitsSoFar, burnPerDay, daysRemaining, today, label) {
+  if (threshold === null || threshold === undefined) {
+    return { threshold, label, status: "no-threshold", daysToCross: null, date: null };
+  }
+  if (unitsSoFar >= threshold) {
+    return { threshold, label, status: "already-crossed", daysToCross: 0, date: isoDate(today) };
+  }
+  if (burnPerDay > 0) {
+    const days = (threshold - unitsSoFar) / burnPerDay;
+    const d = new Date(today); d.setDate(d.getDate() + Math.ceil(days));
+    return {
+      threshold, label,
+      status: days <= daysRemaining ? "crosses-this-cycle" : "safe-this-cycle",
+      daysToCross: round2(days),
+      date: isoDate(d),
+    };
+  }
+  return { threshold, label, status: "safe-this-cycle", daysToCross: null, date: null };
+}
+
+function forecast(input) {
+  const {
+    unitsSoFar = 0, daysElapsed = 0, daysRemaining = 0, burnPerDay = 0,
+    slabs, fixedCharges = 0, otherCharges = 0, targetUnits = null, today = new Date(),
+    tariffPreset = "generic-slabs", gruhaJyothi = {},
+  } = input;
+  const projectedUnits = unitsSoFar + burnPerDay * daysRemaining;
+  const isGruha = tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  const gruhaCfg = { ...KARNATAKA_LT1_GRUHA_JYOTHI, ...gruhaJyothi };
+  const projectedBill = isGruha
+    ? gruhaJyothiBill(projectedUnits, gruhaCfg)
+    : billForUnits(projectedUnits, slabs, fixedCharges, otherCharges);
+  const threshold = isGruha ? gruhaCfg.entitlementUnits : costlySlabThreshold(slabs);
+  const topRate = isGruha
+    ? gruhaJyothiMarginalRate(threshold, gruhaCfg)
+    : slabs[slabs.length - 1].rate;
+  const crossing = crossingFor(
+    threshold, unitsSoFar, burnPerDay, daysRemaining, today,
+    isGruha ? "subsidy entitlement" : "costly slab");
+  // 200 units is a user-set danger target for this preset. The bill itself
+  // does not verify a scheme rule at 200, so it is labelled that way in UI.
+  const dangerThreshold = isGruha
+    ? (Number(gruhaCfg.dangerThresholdUnits) || 200)
+    : null;
+  const dangerCrossing = isGruha
+    ? crossingFor(dangerThreshold, unitsSoFar, burnPerDay, daysRemaining, today, "user-set danger target")
+    : null;
+
+  const dailyBudget = targetUnits !== null && daysRemaining > 0
+    ? Math.max(0, (targetUnits - unitsSoFar) / daysRemaining)
+    : null;
+
+  let signal = "green";
+  if (isGruha) {
+    if (dangerCrossing.status === "already-crossed" || dangerCrossing.status === "crosses-this-cycle") signal = "red";
+    else if (crossing.status === "already-crossed" || crossing.status === "crosses-this-cycle") signal = "amber";
+    else if (dailyBudget !== null && burnPerDay > dailyBudget) signal = "amber";
+  } else if (crossing.status === "already-crossed" || crossing.status === "crosses-this-cycle") signal = "red";
+  else if (dailyBudget !== null && burnPerDay > dailyBudget) signal = "amber";
+  else if (threshold && projectedUnits > threshold * 0.9) signal = "amber";
+
+  return {
+    tariffPreset,
+    unitsSoFar: round2(unitsSoFar),
+    daysElapsed, daysRemaining,
+    burnPerDay: round2(burnPerDay),
+    observedBurnPerDay: daysElapsed > 0 ? round2(unitsSoFar / daysElapsed) : null,
+    projectedUnits: round2(projectedUnits),
+    projectedBill,
+    topRate,
+    marginalRateNow: isGruha
+      ? gruhaJyothiMarginalRate(unitsSoFar, gruhaCfg)
+      : marginalRate(unitsSoFar, slabs),
+    crossing,
+    entitlementCrossing: isGruha ? crossing : null,
+    dangerCrossing,
+    dangerThreshold,
+    entitlementUnits: isGruha ? gruhaCfg.entitlementUnits : null,
+    targetUnits,
+    dailyBudget: dailyBudget === null ? null : round2(dailyBudget),
+    signal,
+  };
+}
+
+/**
+ * Ranked rupee-impact actions: cut each appliance by a sensible step for the
+ * remaining days, valued at the marginal (top, if crossing) rate.
+ */
+function rankedActions(appliances, daysRemaining, ratePerUnit) {
+  const actions = [];
+  for (const a of appliances) {
+    const hours = Number(a.hoursPerDay) || 0;
+    if (hours <= 0 || !(a.watts > 0)) continue;
+    const cutHours = hours >= 2 ? 1 : 0.5;
+    if (cutHours >= hours && hours < 1) continue;
+    const unitsSaved = (a.watts * cutHours * daysRemaining) / 1000;
+    actions.push({
+      appliance: a.name,
+      action: `Run ${a.name} ${cutHours} h/day less`,
+      cutHoursPerDay: cutHours,
+      unitsSaved: round2(unitsSaved),
+      rupeesSaved: Math.round(unitsSaved * ratePerUnit),
+    });
+  }
+  return actions.sort((x, y) => y.rupeesSaved - x.rupeesSaved).slice(0, 3);
+}
+
+/**
+ * Drift between forecast burn and actual meter readings.
+ * readings: [{ date: 'YYYY-MM-DD', reading: number }] sorted or not.
+ * Returns actual burn/day between first & last reading and drift vs expected.
+ */
+function meterDrift(readings, expectedBurnPerDay) {
+  const sorted = [...readings]
+    .filter((r) => r && r.date && Number.isFinite(Number(r.reading)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (sorted.length < 2) return { status: "need-two-readings", readings: sorted.length };
+  const first = sorted[0], last = sorted[sorted.length - 1];
+  const days = (new Date(last.date) - new Date(first.date)) / 86400000;
+  if (days <= 0) return { status: "same-day", readings: sorted.length };
+  const unitsUsed = Number(last.reading) - Number(first.reading);
+  if (unitsUsed < 0) return { status: "reading-went-backwards", readings: sorted.length };
+  const actualBurn = unitsUsed / days;
+  const driftPct = expectedBurnPerDay > 0 ? ((actualBurn - expectedBurnPerDay) / expectedBurnPerDay) * 100 : null;
+  return {
+    status: "ok",
+    readings: sorted.length,
+    fromDate: first.date, toDate: last.date, days: round2(days),
+    unitsUsed: round2(unitsUsed),
+    actualBurnPerDay: round2(actualBurn),
+    expectedBurnPerDay: round2(expectedBurnPerDay),
+    driftPct: driftPct === null ? null : round2(driftPct),
+    verdict: driftPct === null ? "no-baseline" : driftPct > 15 ? "burning-faster" : driftPct < -15 ? "burning-slower" : "on-track",
+  };
+}
+
+function isoDate(d) {
+  const x = new Date(d);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+}
+
+/* ===== js/pulse.js (inlined) ===== */
+// Pulse engine — meter impulse-LED maths.
+// Energy per blink = 1/impPerKwh kWh.  Power(W) = 3,600,000 / (impPerKwh × Δt_seconds).
+
+function wattsFromInterval(intervalSec, impPerKwh) {
+  if (!(intervalSec > 0) || !(impPerKwh > 0)) return null;
+  return 3600000 / (impPerKwh * intervalSec);
+}
+
+function intervalForWatts(watts, impPerKwh) {
+  if (!(watts > 0) || !(impPerKwh > 0)) return null;
+  return 3600000 / (impPerKwh * watts);
+}
+
+/**
+ * Detect LED blinks in brightness samples [{t: ms, brightness: 0-255}].
+ * Adaptive threshold = midpoint of observed min/max; rising edges only,
+ * with a refractory period so one blink is never counted twice.
+ */
+function detectBlinks(samples, { refractoryMs = 120 } = {}) {
+  if (!samples || samples.length < 5) return { blinks: [], threshold: null, contrast: 0 };
+  const values = samples.map((s) => s.brightness);
+  const min = Math.min(...values), max = Math.max(...values);
+  const contrast = max - min;
+  const threshold = min + contrast * 0.55;
+  const blinks = [];
+  let above = samples[0].brightness > threshold;
+  let lastBlinkT = -Infinity;
+  for (const s of samples) {
+    const isAbove = s.brightness > threshold;
+    if (isAbove && !above && s.t - lastBlinkT >= refractoryMs) {
+      blinks.push(s.t);
+      lastBlinkT = s.t;
+    }
+    above = isAbove;
+  }
+  return { blinks, threshold, contrast };
+}
+
+/**
+ * Estimate watts from blink timestamps (ms). Uses the median interval so a
+ * single missed/extra blink does not wreck the estimate.
+ * Confidence: high = many blinks, low interval spread, good contrast.
+ */
+function estimateWatts(blinkTimesMs, impPerKwh, { contrast = null } = {}) {
+  if (!blinkTimesMs || blinkTimesMs.length < 2) {
+    return { watts: null, confidence: "none", intervals: [], reason: "need-at-least-2-blinks" };
+  }
+  const intervals = [];
+  for (let i = 1; i < blinkTimesMs.length; i++) {
+    const dt = (blinkTimesMs[i] - blinkTimesMs[i - 1]) / 1000;
+    if (dt > 0.05 && dt < 120) intervals.push(dt);
+  }
+  if (intervals.length === 0) return { watts: null, confidence: "none", intervals, reason: "no-valid-intervals" };
+  const med = median(intervals);
+  const watts = wattsFromInterval(med, impPerKwh);
+  const spread = intervals.length > 1
+    ? median(intervals.map((x) => Math.abs(x - med))) / med
+    : 0;
+  let confidence = "low";
+  if (intervals.length >= 4 && spread < 0.12) confidence = "high";
+  else if (intervals.length >= 2 && spread < 0.3) confidence = "medium";
+  if (contrast !== null && contrast < 25 && confidence === "high") confidence = "medium";
+  return {
+    watts: Math.round(watts),
+    confidence,
+    medianIntervalSec: Math.round(med * 1000) / 1000,
+    intervals: intervals.map((x) => Math.round(x * 1000) / 1000),
+    spread: Math.round(spread * 1000) / 1000,
+    blinkCount: blinkTimesMs.length,
+  };
+}
+
+/**
+ * Label a load jump (watts delta) against known appliances.
+ * Returns nearest appliance within ±35% of its rated watts, else 'unknown'.
+ */
+function classifyJump(deltaWatts, appliances) {
+  const delta = Math.abs(deltaWatts);
+  let best = null;
+  for (const a of appliances) {
+    const rated = Number(a.watts) || 0;
+    if (rated <= 0) continue;
+    const err = Math.abs(delta - rated) / rated;
+    if (err <= 0.35 && (!best || err < best.err)) best = { name: a.name, ratedWatts: rated, err };
+  }
+  return {
+    deltaWatts: Math.round(deltaWatts),
+    direction: deltaWatts >= 0 ? "on" : "off",
+    label: best ? best.name : "Unknown load",
+    matched: Boolean(best),
+    matchErrorPct: best ? Math.round(best.err * 100) : null,
+  };
+}
+
+// Deterministic RNG so eval/demo signals are reproducible.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Simulate blink timestamps for a constant load.
+ * jitterPct: interval noise; missRate: probability a blink is dropped.
+ */
+function simulatePulseTimestamps({ watts, impPerKwh, durationSec = 20, jitterPct = 0, missRate = 0, seed = 42 }) {
+  const base = intervalForWatts(watts, impPerKwh);
+  if (!base) return [];
+  const rand = mulberry32(seed);
+  const times = [0];
+  let t = 0;
+  while (t < durationSec * 1000) {
+    const jitter = 1 + (rand() * 2 - 1) * (jitterPct / 100);
+    t += base * 1000 * jitter;
+    if (t > durationSec * 1000) break;
+    if (rand() >= missRate) times.push(Math.round(t));
+  }
+  return times;
+}
+
+/** Simulate a brightness sample stream (for blink-detector eval). */
+function simulateBrightnessSamples({ watts, impPerKwh, durationSec = 20, sampleHz = 30, noise = 6, seed = 7, baseLevel = 40, peakLevel = 220 }) {
+  const blinks = simulatePulseTimestamps({ watts, impPerKwh, durationSec, seed });
+  const rand = mulberry32(seed + 1);
+  const samples = [];
+  const step = 1000 / sampleHz;
+  for (let t = 0; t <= durationSec * 1000; t += step) {
+    const nearBlink = blinks.some((b) => Math.abs(b - t) < 60);
+    const level = nearBlink ? peakLevel : baseLevel;
+    samples.push({ t: Math.round(t), brightness: Math.max(0, Math.min(255, level + (rand() * 2 - 1) * noise)) });
+  }
+  return { samples, trueBlinks: blinks };
+}
+
+function median(arr) {
+  const s = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+/* ===== js/agent.js (inlined) ===== */
+// Agent explanation layer — plain-English narration of engine outputs.
+// The deterministic engines decide every number; this only explains them.
+
+function explain({ culprits, forecastResult, actions, drift, inference }) {
+  const lines = [];
+  const top = culprits?.rows?.[0];
+  if (top) {
+    const src = top.source === "measured" ? "measured from the meter pulse" :
+      top.source === "manual" ? "from your manual entry" :
+      culprits.inferredSplit ? "inferred backwards from the billed total and typical-use priors" :
+      "inferred (the unexplained remainder)";
+    const hours = top.hoursRange
+      ? `, about ${top.hoursPerDay} h/day (plausible range ${top.hoursRange.low}–${top.hoursRange.high})` : "";
+    lines.push(`Biggest culprit: ${top.name} — ${top.kwh} units (${top.sharePct}% of the bill)${hours}, ${src}, confidence ${top.confidence}.`);
+  }
+  if (inference?.rows?.length) {
+    if (inference.status === "matched") {
+      lines.push(`The bill itself only states ${inference.totalUnits} units; the appliance split is an estimate whose hours reproduce that total while staying close to typical use. Treat the ranges as the answer, not the midpoint.`);
+    } else if (inference.status === "under-explained") {
+      lines.push(`The selected appliances cannot explain the bill: ${inference.unexplainedRemainderUnits} units remain unexplained even at maximum plausible hours. Something unlisted is running — add it to the split estimate or measure its pulse jump.`);
+    } else if (inference.status === "over-explained") {
+      lines.push(`The selected appliances over-explain the bill by ${inference.overExplainedUnits} units even at minimum plausible hours; one of them probably runs less than typical.`);
+    }
+  }
+  if (culprits && culprits.coverage < 0.6 && !culprits.inferredSplit) {
+    lines.push(`Note: the listed appliances explain only ${Math.round(culprits.coverage * 100)}% of the bill. Add more appliances in the manual fallback, or measure with the camera, to raise confidence.`);
+  }
+  const f = forecastResult;
+  if (f) {
+    lines.push(`Current burn rate is ${f.burnPerDay} units/day. At this rate the cycle ends at ~${f.projectedUnits} units, a bill of ~₹${f.projectedBill.total.toLocaleString("en-IN")}.`);
+    const c = f.crossing;
+    if (f.tariffPreset === "karnataka-lt1-gruha-jyothi") {
+      const d = f.dangerCrossing;
+      if (c.status === "already-crossed") {
+        lines.push(`Subsidy entitlement (${c.threshold} units) is already crossed: units beyond it are chargeable at about ₹${f.topRate}/unit on this bill model, while the entitlement subsidy still applies.`);
+      } else if (c.status === "crosses-this-cycle") {
+        lines.push(`Subsidy entitlement (${c.threshold} units) crosses on ${c.date}; after that, extra units are chargeable at about ₹${f.topRate}/unit on this bill model.`);
+      } else if (c.status === "safe-this-cycle") {
+        lines.push(`Subsidy entitlement (${c.threshold} units) will not cross this cycle if the burn rate holds.`);
+      }
+      if (d?.status === "already-crossed") {
+        lines.push(`The user-set ${d.threshold}-unit danger target is already crossed. This target is a warning line set in the app, not a verified scheme rule.`);
+      } else if (d?.status === "crosses-this-cycle") {
+        lines.push(`The user-set ${d.threshold}-unit danger target crosses on ${d.date}. This target is a warning line set in the app, not a verified scheme rule.`);
+      }
+    } else if (c.status === "already-crossed") {
+      lines.push(`The costly slab (${c.threshold} units) is already crossed. Every extra unit now costs ₹${f.topRate}.`);
+    } else if (c.status === "crosses-this-cycle") {
+      lines.push(`At this burn rate the costly slab (${c.threshold} units) crosses on ${c.date} — after that, every unit costs ₹${f.topRate}.`);
+    } else if (c.status === "safe-this-cycle") {
+      lines.push(`The costly slab (${c.threshold} units) will not cross this cycle if the burn rate holds.`);
+    }
+    if (f.dailyBudget !== null) {
+      lines.push(f.burnPerDay > f.dailyBudget
+        ? `To hit the ${f.targetUnits}-unit target, the daily budget is ${f.dailyBudget} units — you are at ${f.burnPerDay}. A cut is needed.`
+        : `To hit the ${f.targetUnits}-unit target, the daily budget is ${f.dailyBudget} units — you are within budget.`);
+    }
+  }
+  if (actions?.length) {
+    const a = actions[0];
+    lines.push(`Biggest lever: ${a.action} — saves ${a.unitsSaved} units, ~₹${a.rupeesSaved} this cycle.`);
+  }
+  if (drift?.status === "ok") {
+    if (drift.verdict === "burning-faster") lines.push(`Meter readings show the actual burn is ${drift.actualBurnPerDay} units/day — ${drift.driftPct}% faster than forecast. The crossing date may move earlier.`);
+    else if (drift.verdict === "burning-slower") lines.push(`Meter readings put the actual burn at ${drift.actualBurnPerDay} units/day — ${Math.abs(drift.driftPct)}% slower than forecast. Good news.`);
+    else lines.push(`Meter readings match the forecast (${drift.actualBurnPerDay} units/day). The estimate is on track.`);
+  }
+  return lines;
+}
+
+function pulseVerdict(estimate, jump) {
+  if (!estimate || estimate.watts === null) {
+    return "No pulse detected. Hold the camera steady on the meter LED and tap the LED to select it — or use the manual appliance fallback below, which always works.";
+  }
+  let s = `Live load ~${estimate.watts.toLocaleString("en-IN")}W (confidence: ${estimate.confidence}, ${estimate.blinkCount} blinks).`;
+  if (jump && Math.abs(jump.deltaWatts) >= 150) {
+    s += jump.matched
+      ? ` A ${Math.abs(jump.deltaWatts)}W jump — that looks like ${jump.label} switching ${jump.direction === "on" ? "ON" : "OFF"} (match error ${jump.matchErrorPct}%).`
+      : ` A ${Math.abs(jump.deltaWatts)}W jump with no matching known appliance. Add it in the manual fallback to label it.`;
+  }
+  return s;
+}
+
+/* ===== js/bill-ocr.js (inlined) ===== */
+// Bill OCR text parser for Indian electricity bills.
+//
+// Input is raw OCR text (Tesseract.js in the browser, or AWS Textract in
+// the production path). Output is a set of extracted fields, each with a
+// value, a confidence ("high" | "medium" | "low") and the source line it
+// came from, so the UI can show the user exactly what was read and let
+// them confirm or correct it before anything is applied. Nothing here
+// silently trusts OCR: ambiguous fields come back low-confidence or
+// missing, and manual entry always remains available.
+//
+// Deterministic and dependency-free so it is unit-testable in Node.
+
+const NUM_TOKEN = /-?[0-9OoIl][0-9OoIl,]*(?:\.[0-9OoIl]{1,2})?/g;
+
+// Convert an OCR number token ("1,28O", "l50", "3,OO4.00") to a number.
+// Only characters that look like digits are mapped; anything else makes
+// the token invalid rather than guessed.
+function parseOcrNumber(token) {
+  if (token == null) return null;
+  const cleaned = String(token)
+    .replace(/[₹$]/g, "")
+    .replace(/rs\.?/gi, "")
+    .replace(/,/g, "")
+    .replace(/[Oo]/g, "0")
+    .replace(/[Il|]/g, "1")
+    .trim();
+  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+function numbersIn(line) {
+  const out = [];
+  for (const match of String(line).matchAll(NUM_TOKEN)) {
+    const value = parseOcrNumber(match[0]);
+    if (value !== null) out.push({ value, raw: match[0], index: match.index });
+  }
+  return out;
+}
+
+// Normalised line for label matching: lowercase, punctuation to spaces.
+// Digits are left alone; label words survive common OCR noise better
+// this way ("Fixed Charges :" -> "fixed charges").
+function norm(line) {
+  return String(line).toLowerCase().replace(/[^a-z0-9./]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// Find the best number on a labelled line. Bills usually print the value
+// after the label, often as the last number on the line ("Fixed Charges
+// 150.00"). Rates like "Rs 8.00/unit" are skipped for charge fields.
+function valueOnLine(line, { preferLast = true, max = Infinity } = {}) {
+  const nums = numbersIn(line).filter((n) => n.value <= max);
+  if (!nums.length) return null;
+  // Drop a trailing per-unit rate if a bigger charge precedes it.
+  const usable = nums.filter((n) => {
+    const after = line.slice(n.index + n.raw.length, n.index + n.raw.length + 8).toLowerCase();
+    return !/^\s*(\/|per)\s*unit/.test(after);
+  });
+  const pool = usable.length ? usable : nums;
+  return preferLast ? pool[pool.length - 1].value : pool[0].value;
+}
+
+// Search lines for a label pattern; returns { value, source, confidence }.
+function findField(lines, patterns, opts = {}) {
+  for (const { re, confidence } of patterns) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!re.test(norm(line))) continue;
+      if (opts.exclude && opts.exclude.test(norm(line))) continue;
+      let value = valueOnLine(line, opts);
+      let source = line.trim();
+      // MESCOM-style bills print some charges over two lines, e.g.
+      // "Fixed Charges(Unit,Rate,Amt)" then "3.00 150.00 450.00".
+      // The amount is the last number on the following line.
+      if ((value === null || value <= 0) && opts.lookahead && lines[i + 1]) {
+        value = valueOnLine(lines[i + 1], opts);
+        source = `${line.trim()} ${lines[i + 1].trim()}`;
+      }
+      if (value !== null && (opts.allowNegative ? value !== 0 : value > 0)) {
+        return { value, confidence, source };
+      }
+    }
+  }
+  return null;
+}
+
+function findReadingDate(lines) {
+  for (const line of lines) {
+    if (!/reading date/.test(norm(line))) continue;
+    const m = line.match(DATE_RE) || line.match(MONTH_DATE_RE);
+    if (m) return { value: m[0], confidence: "high", source: line.trim() };
+  }
+  return null;
+}
+
+const DATE_RE = /\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})\b/;
+const MONTH_DATE_RE = /\b(\d{1,2})[\s\-](jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-](\d{2,4})\b/i;
+
+function findPeriod(lines) {
+  for (const line of lines) {
+    const n = norm(line);
+    if (!/(billing period|bill period|period from|from .* to|reading date)/.test(n)) continue;
+    const dates = [...line.matchAll(new RegExp(DATE_RE, "g"))].map((m) => m[0]);
+    const monthDates = [...line.matchAll(new RegExp(MONTH_DATE_RE, "gi"))].map((m) => m[0]);
+    const found = dates.length >= 2 ? dates : monthDates;
+    if (found.length >= 2) {
+      return { value: `${found[0]} to ${found[1]}`, confidence: "medium", source: line.trim() };
+    }
+    if (found.length === 1 && /period/.test(n)) {
+      return { value: found[0], confidence: "low", source: line.trim() };
+    }
+  }
+  return null;
+}
+
+function parseBillText(text) {
+  const lines = String(text ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const fields = {};
+
+  // --- meter readings first: units can be derived from their difference
+  fields.previousReading = findField(lines, [
+    { re: /(previous|prev|last|opening) (meter )?reading/, confidence: "high" },
+    { re: /\bprev rdg\b/, confidence: "high" },
+    { re: /reading (previous|prev|last)/, confidence: "medium" },
+  ]);
+  fields.currentReading = findField(lines, [
+    { re: /(current|present|latest|closing) (meter )?reading/, confidence: "high" },
+    { re: /\bpres rdg\b/, confidence: "high" },
+    { re: /reading (current|present|latest)/, confidence: "medium" },
+  ]);
+  fields.readingDate = findReadingDate(lines);
+  fields.entitlementUnits = findField(lines, [
+    { re: /entitlement units/, confidence: "high" },
+  ], { max: 100000 });
+  fields.subsidyUnits = findField(lines, [
+    { re: /subsidy units/, confidence: "high" },
+  ], { max: 100000 });
+  fields.chargeableUnits = findField(lines, [
+    { re: /chargeable units/, confidence: "high" },
+  ], { max: 100000 });
+
+  // --- units consumed. Avoid slab-table rows ("0-100 units ...") and
+  // per-unit rates by requiring a consumption label.
+  fields.units = findField(lines, [
+    { re: /units? (consumed|billed|charged)/, confidence: "high" },
+    { re: /(total|net) units/, confidence: "high" },
+    { re: /consumption.*(kwh|units)/, confidence: "high" },
+    { re: /(kwh|units) (consumed|used)/, confidence: "medium" },
+    { re: /^units?\b/, confidence: "medium" },
+  ], { exclude: /(per unit|rate|slab|subsidy units|chargeable units|entitlement units|0\s*-\s*100|101\s*-|201\s*-|301\s*-)/, max: 100000 });
+
+  if (!fields.units && fields.previousReading && fields.currentReading) {
+    const diff = fields.currentReading.value - fields.previousReading.value;
+    if (diff > 0 && diff < 100000) {
+      fields.units = {
+        value: Math.round(diff),
+        confidence: "medium",
+        source: `Derived: current ${fields.currentReading.value} - previous ${fields.previousReading.value}`,
+      };
+    }
+  }
+
+  // --- charges
+  fields.fixedCharges = findField(lines, [
+    { re: /fixed charges?/, confidence: "high" },
+    { re: /demand charges?/, confidence: "medium" },
+  ], { lookahead: true });
+  fields.energyCharges = findField(lines, [
+    { re: /energy charges?/, confidence: "high" },
+    { re: /(consumption|unit) charges?/, confidence: "medium" },
+  ], { lookahead: true });
+
+  const explicitOther = findField(lines, [
+    { re: /other charges?/, confidence: "high" },
+  ]);
+  const dutyLines = [];
+  let inSubsidyBreakdown = false;
+  for (const line of lines) {
+    const n = norm(line);
+    if (/(gruha jyothi subsidy|subsidy breakdown)/.test(n)) inSubsidyBreakdown = true;
+    if (inSubsidyBreakdown) continue;
+    if (/(electricity duty|govt duty|government duty|tax|cess|surcharge|regulatory|fppca)/.test(n)
+        && !/other charges?/.test(n)) {
+      // Charge rows may carry the amount on the next line (MESCOM layout).
+      let v = valueOnLine(line);
+      if ((v === null || v <= 0)) {
+        const idx = lines.indexOf(line);
+        if (lines[idx + 1]) v = valueOnLine(lines[idx + 1]);
+      }
+      if (v !== null && v > 0) dutyLines.push({ value: v, source: line.trim() });
+    }
+  }
+  const othersAdjustment = findField(lines, [
+    { re: /^others?\b/, confidence: "high" },
+  ], { allowNegative: true });
+
+  // --- amount payable (the printed total)
+  fields.amountPayable = findField(lines, [
+    { re: /(net |total )?amount payable/, confidence: "high" },
+    { re: /net payable/, confidence: "high" },
+    { re: /cur demand payable/, confidence: "medium" },
+    { re: /payable amount/, confidence: "high" },
+    { re: /(total|net) (bill )?amount/, confidence: "medium" },
+    { re: /amount due/, confidence: "medium" },
+    { re: /^total\b/, confidence: "low" },
+  ], { exclude: /(due date|units|consumption)/ });
+
+  // --- other charges: explicit line wins; otherwise duty/tax lines;
+  // otherwise derive payable - energy - fixed so the bill breakdown's
+  // "other" bucket still reconciles with the printed total.
+  if ((fields.subsidyUnits || fields.entitlementUnits) && othersAdjustment) {
+    // Subsidy bills reconcile as gross - subsidy + Others adjustment.
+    // Summing duty/tax lines here would double-count subsidised charges.
+    fields.otherCharges = { ...othersAdjustment, confidence: "high" };
+  } else if (explicitOther) {
+    fields.otherCharges = explicitOther;
+  } else if (dutyLines.length) {
+    fields.otherCharges = {
+      value: Math.round(dutyLines.reduce((s, d) => s + d.value, 0) * 100) / 100,
+      confidence: "medium",
+      source: dutyLines.map((d) => d.source).join(" | "),
+    };
+  } else if (fields.amountPayable && fields.energyCharges) {
+    const derived = fields.amountPayable.value - fields.energyCharges.value
+      - (fields.fixedCharges?.value ?? 0);
+    if (derived >= 0) {
+      fields.otherCharges = {
+        value: Math.round(derived * 100) / 100,
+        confidence: "medium",
+        source: "Derived: amount payable - energy charges - fixed charges",
+      };
+    }
+  }
+
+  fields.billingPeriod = findPeriod(lines);
+
+  // Drop nulls so the UI only renders what was actually found.
+  for (const key of Object.keys(fields)) if (!fields[key]) delete fields[key];
+
+  return { fields, lineCount: lines.length };
+}
+
+// Human labels for the confirmation UI, in display order.
+const BILL_FIELD_LABELS = [
+  ["units", "Billed units"],
+  ["amountPayable", "Amount payable (printed total)"],
+  ["fixedCharges", "Fixed charges"],
+  ["energyCharges", "Energy charges"],
+  ["otherCharges", "Other charges / duty / tax"],
+  ["previousReading", "Previous meter reading"],
+  ["currentReading", "Current meter reading"],
+  ["readingDate", "Reading date"],
+  ["entitlementUnits", "Entitlement units"],
+  ["subsidyUnits", "Subsidy units"],
+  ["chargeableUnits", "Chargeable units"],
+  ["billingPeriod", "Billing period"],
+];
+
+/* ===== js/inference.js (inlined) ===== */
+// Appliance-hours inference — deterministic, no LLM decides any number.
+//
+// A plain bill only states total units; it does not know the appliance
+// split. This engine estimates that split backwards: given the billed
+// total, the cycle length, and the appliances the user says they have
+// (watts + a typical-hours prior range for each), it finds the hours/day
+// per appliance that (a) reproduce the billed total and (b) stay as close
+// as possible to the typical-use priors.
+//
+// Method: constrained weighted least squares,
+//   minimise  sum_i  w_i * ((h_i - prior_i) / scale_i)^2
+//   subject to sum_i  a_i * h_i = totalUnits   (a_i = watts*daysUsed/1000)
+//              min_i <= h_i <= max_i
+// Solved exactly through the Lagrange multiplier: for a given lambda,
+// h_i(lambda) = clamp(prior_i - lambda * a_i * scale_i^2 / (2 w_i)),
+// which is monotone in lambda, so bisection finds the lambda whose
+// total matches the bill. If the bill total is outside what the selected
+// appliances can explain within their bounds, hours saturate at the
+// bounds and the gap is reported as an unexplained remainder (or an
+// over-explained amount) instead of being forced to fit.
+//
+// Many hour combinations can produce the same total, so every row is
+// labelled source="inferred" and carries a plausible hours range and a
+// confidence label rather than fake exactness. Measured watts (from the
+// Pulse meter-LED jump) can be passed in per appliance and raise that
+// row's confidence; the hours themselves remain inferred.
+
+
+/**
+ * Typical-use priors. priorHours is the most likely equivalent hours/day
+ * (for a fridge: compressor-on equivalent, not 24h plugged in);
+ * [minHours, maxHours] is the plausible band the solver may move within.
+ * daysUsed defaults to the full cycle when null.
+ */
+const APPLIANCE_PRIORS = [
+  { id: "geyser", name: "Geyser", watts: 2000, priorHours: 1, minHours: 0.5, maxHours: 1.5, daysUsed: null, priorStrength: 1.5, note: "Short morning bursts" },
+  { id: "fridge", name: "Fridge", watts: 150, priorHours: 10, minHours: 6, maxHours: 14, daysUsed: null, priorStrength: 2, note: "Continuous, compressor cycles" },
+  { id: "fans-lights", name: "Fans + lights", watts: 250, priorHours: 6, minHours: 2, maxHours: 12, daysUsed: null, priorStrength: 1, note: "Evening + night load" },
+  { id: "fans", name: "Fans", watts: 150, priorHours: 8, minHours: 0, maxHours: 16, daysUsed: null, priorStrength: 1, note: "Long seasonal hours" },
+  { id: "lights-tv", name: "Lights + TV", watts: 200, priorHours: 5, minHours: 1, maxHours: 10, daysUsed: null, priorStrength: 1, note: "Mostly evening" },
+  { id: "heater", name: "Heater / blower", watts: 2000, priorHours: 3, minHours: 0, maxHours: 8, daysUsed: null, priorStrength: 1, note: "Winter nights" },
+  { id: "ac", name: "AC", watts: 1500, priorHours: 4, minHours: 0, maxHours: 10, daysUsed: null, priorStrength: 1, note: "Long night blocks" },
+  { id: "washing", name: "Washing machine", watts: 500, priorHours: 0.75, minHours: 0, maxHours: 1.5, daysUsed: 15, priorStrength: 1, note: "A few loads a week" },
+  { id: "kitchen", name: "Kitchen (mixer, induction, kettle)", watts: 800, priorHours: 0.75, minHours: 0, maxHours: 2, daysUsed: null, priorStrength: 0.8, note: "Short high-watt bursts" },
+];
+
+/**
+ * Default selection for the anonymised Karnataka real bill: 140 units,
+ * geyser watts measured from the meter pulse (+1,385W jump, not the
+ * 2,000W label), plus fridge, fans+lights, washing and kitchen.
+ */
+const KARNATAKA_INFERENCE_DEFAULTS = Object.freeze({
+  totalUnits: 140,
+  days: 30,
+  selectedIds: ["geyser", "fridge", "fans-lights", "washing", "kitchen"],
+  wattsOverrides: { geyser: 1385 },
+  wattsSource: { geyser: "measured" },
+});
+
+/** Build solver-ready appliance entries from catalog ids + overrides. */
+function buildInferenceAppliances(selectedIds, { wattsOverrides = {}, wattsSource = {} } = {}) {
+  const wanted = new Set(selectedIds || []);
+  return APPLIANCE_PRIORS
+    .filter((p) => wanted.has(p.id))
+    .map((p) => ({
+      ...p,
+      watts: Number(wattsOverrides[p.id]) > 0 ? Number(wattsOverrides[p.id]) : p.watts,
+      wattsSource: wattsSource[p.id] || "typical",
+    }));
+}
+
+function sanitiseAppliance(a, cycleDays) {
+  const watts = Math.max(0, Number(a?.watts) || 0);
+  let min = Math.max(0, Number(a?.minHours) || 0);
+  let max = Math.max(min, Number(a?.maxHours ?? 24) || 0);
+  max = Math.min(24, max);
+  min = Math.min(min, max);
+  const prior = Math.min(max, Math.max(min, Number(a?.priorHours ?? (min + max) / 2) || 0));
+  const daysUsed = Math.min(cycleDays, Math.max(0, Number(a?.daysUsed ?? cycleDays) || 0));
+  return {
+    id: a?.id || null,
+    name: String(a?.name || "Appliance"),
+    watts,
+    wattsSource: a?.wattsSource === "measured" ? "measured" : "typical",
+    priorHours: prior,
+    minHours: min,
+    maxHours: max,
+    daysUsed,
+    priorStrength: Math.max(0.1, Number(a?.priorStrength) || 1),
+    // units per (hour/day): the linear coefficient in a·h = total
+    coef: (watts * daysUsed) / 1000,
+    scale: Math.max(0.25, (max - min) / 2),
+  };
+}
+
+function hoursForLambda(apps, lambda) {
+  return apps.map((a) => {
+    if (a.coef <= 0) return a.priorHours;
+    const h = a.priorHours - (lambda * a.coef * a.scale * a.scale) / (2 * a.priorStrength);
+    return Math.min(a.maxHours, Math.max(a.minHours, h));
+  });
+}
+
+function totalForHours(apps, hours) {
+  return apps.reduce((sum, a, i) => sum + a.coef * hours[i], 0);
+}
+
+/**
+ * Estimate the appliance split behind a billed total.
+ *
+ * input: {
+ *   totalUnits,               // billed units for the cycle
+ *   days,                     // cycle length in days (default 30)
+ *   appliances: [{ name, watts, priorHours, minHours, maxHours,
+ *                  daysUsed?, priorStrength?, wattsSource? }]
+ * }
+ * returns rows sorted by units desc, each with estimatedHoursPerDay,
+ * hoursRange {low, high}, units, unitsRange, sharePct, confidence,
+ * source: "inferred"; plus explainedUnits, unexplainedRemainderUnits,
+ * overExplainedUnits, coverage and a status string.
+ */
+function inferApplianceSplit(input = {}) {
+  const totalUnits = Math.max(0, Number(input.totalUnits) || 0);
+  const days = Math.max(1, Number(input.days) || 30);
+  const apps = (Array.isArray(input.appliances) ? input.appliances : [])
+    .map((a) => sanitiseAppliance(a, days))
+    .filter((a) => a.watts > 0 && a.daysUsed > 0);
+
+  if (!apps.length || totalUnits <= 0) {
+    return {
+      status: !apps.length ? "no-appliances" : "no-units",
+      method: "constrained least squares against typical-hours priors",
+      totalUnits: round2(totalUnits),
+      days,
+      rows: [],
+      explainedUnits: 0,
+      unexplainedRemainderUnits: round2(totalUnits),
+      overExplainedUnits: 0,
+      coverage: 0,
+      matchedTotal: false,
+    };
+  }
+
+  const minUnits = totalForHours(apps, apps.map((a) => a.minHours));
+  const maxUnits = totalForHours(apps, apps.map((a) => a.maxHours));
+  const priorUnits = totalForHours(apps, apps.map((a) => a.priorHours));
+
+  let hours;
+  let status;
+  if (totalUnits >= maxUnits) {
+    hours = apps.map((a) => a.maxHours);
+    status = totalUnits - maxUnits > 0.5 ? "under-explained" : "matched";
+  } else if (totalUnits <= minUnits) {
+    hours = apps.map((a) => a.minHours);
+    status = minUnits - totalUnits > 0.5 ? "over-explained" : "matched";
+  } else {
+    // Bisection on lambda: total(lambda) is monotone decreasing.
+    let lo = -1, hi = 1;
+    while (totalForHours(apps, hoursForLambda(apps, lo)) < totalUnits) lo *= 2;
+    while (totalForHours(apps, hoursForLambda(apps, hi)) > totalUnits) hi *= 2;
+    for (let i = 0; i < 200; i++) {
+      const mid = (lo + hi) / 2;
+      if (totalForHours(apps, hoursForLambda(apps, mid)) > totalUnits) lo = mid;
+      else hi = mid;
+    }
+    hours = hoursForLambda(apps, (lo + hi) / 2);
+    status = "matched";
+  }
+
+  const explained = totalForHours(apps, hours);
+  const remainder = Math.max(0, totalUnits - explained);
+  const overExplained = Math.max(0, explained - totalUnits);
+  const coverage = Math.min(1, explained / totalUnits);
+
+  const rows = apps.map((a, i) => {
+    const h = hours[i];
+    const units = a.coef * h;
+    // Plausible range: half the prior band, widened when the fit could
+    // not match the bill, narrowed when watts were actually measured.
+    // Always inside [minHours, maxHours] and always containing h.
+    let halfWidth = 0.3 * (a.maxHours - a.minHours);
+    if (status !== "matched") halfWidth *= 1.4;
+    if (a.wattsSource === "measured") halfWidth *= 0.75;
+    const low = Math.max(a.minHours, Math.min(h, h - halfWidth));
+    const high = Math.min(a.maxHours, Math.max(h, h + halfWidth));
+
+    // Confidence: tight prior band, measured watts and a matched total
+    // raise it; a wide band among many appliances lowers it. Hours are
+    // inferred either way, so this never reaches "high".
+    const bandRatio = (a.maxHours - a.minHours) / Math.max(1, a.priorHours);
+    let score = 0.62 - 0.14 * Math.min(2, bandRatio) - 0.03 * Math.max(0, apps.length - 3);
+    if (a.wattsSource === "measured") score += 0.12;
+    if (status !== "matched") score -= 0.15;
+    score = Math.max(0.1, Math.min(0.75, score));
+    const confidence = score >= 0.55 ? "medium" : score >= 0.38 ? "medium-low" : "low";
+
+    return {
+      id: a.id,
+      name: a.name,
+      source: "inferred",
+      watts: a.watts,
+      wattsSource: a.wattsSource,
+      priorHours: round2(a.priorHours),
+      estimatedHoursPerDay: round2(h),
+      hoursRange: { low: round2(low), high: round2(high) },
+      daysUsed: a.daysUsed,
+      units: round2(units),
+      unitsRange: { low: round2(a.coef * low), high: round2(a.coef * high) },
+      sharePct: round2((units / totalUnits) * 100),
+      confidence,
+      confidenceScore: round2(score),
+      atBound: h <= a.minHours + 1e-9 ? "min" : h >= a.maxHours - 1e-9 ? "max" : null,
+    };
+  }).sort((x, y) => y.units - x.units);
+
+  return {
+    status,
+    method: "constrained least squares against typical-hours priors",
+    totalUnits: round2(totalUnits),
+    days,
+    priorUnits: round2(priorUnits),
+    minExplainableUnits: round2(minUnits),
+    maxExplainableUnits: round2(maxUnits),
+    rows,
+    explainedUnits: round2(explained),
+    unexplainedRemainderUnits: round2(remainder),
+    overExplainedUnits: round2(overExplained),
+    coverage: round2(coverage),
+    matchedTotal: status === "matched",
+  };
+}
+
+/* ===== app.js (inlined) ===== */
+
+const STORAGE_KEY = "nabz-state-v2"; // bumped: drops stale sample defaults
+const $ = (id) => document.getElementById(id);
+const inr = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
+
+const SAMPLE = {
+  bill: { units: 140, fixed: 450, other: -2.48, printed: 574 },
+  tariffPreset: "karnataka-lt1-gruha-jyothi",
+  gruha: { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 },
+  slabs: structuredClone(DEFAULT_SLABS),
+  appliances: [
+    { name: "Geyser", watts: 1385, hoursPerDay: 1, days: 30, source: "measured" },
+    { name: "Fridge", watts: 150, hoursPerDay: 10, days: 30, source: "manual" },
+    { name: "Fans + lights", watts: 250, hoursPerDay: 5, days: 30, source: "manual" },
+    { name: "Kitchen", watts: 800, hoursPerDay: 0.5, days: 30, source: "manual" },
+    { name: "Washing machine", watts: 500, hoursPerDay: 0.5, days: 15, source: "manual" },
+  ],
+  forecast: { unitsSoFar: 47, daysElapsed: 10, daysRemaining: 20, targetUnits: 140 },
+  inference: {
+    enabled: true,
+    days: 30,
+    selectedIds: [...KARNATAKA_INFERENCE_DEFAULTS.selectedIds],
+    wattsOverrides: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsOverrides },
+    wattsSource: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsSource },
+  },
+  impPerKwh: 3200,
+  readings: [],
+};
+
+const PRESETS = [
+  { name: "Heater", watts: 2000, hoursPerDay: 4, days: 30 },
+  { name: "Geyser", watts: 2000, hoursPerDay: 2, days: 30 },
+  { name: "Blower", watts: 1000, hoursPerDay: 3, days: 30 },
+  { name: "Fridge", watts: 150, hoursPerDay: 10, days: 30 },
+  { name: "Lights + TV", watts: 200, hoursPerDay: 6, days: 30 },
+  { name: "Washing machine", watts: 500, hoursPerDay: 1, days: 15 },
+  { name: "Festive lights", watts: 100, hoursPerDay: 6, days: 20 },
+];
+
+let state = load();
+
+function load() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      return {
+        ...structuredClone(SAMPLE), ...saved,
+        bill: { ...SAMPLE.bill, ...(saved.bill || {}) },
+        gruha: { ...SAMPLE.gruha, ...(saved.gruha || {}) },
+        forecast: { ...SAMPLE.forecast, ...(saved.forecast || {}) },
+        inference: {
+          ...structuredClone(SAMPLE.inference), ...(saved.inference || {}),
+          wattsOverrides: { ...SAMPLE.inference.wattsOverrides, ...(saved.inference?.wattsOverrides || {}) },
+          wattsSource: { ...SAMPLE.inference.wattsSource, ...(saved.inference?.wattsSource || {}) },
+        },
+      };
+    }
+  } catch { /* corrupted storage -> sample */ }
+  return structuredClone(SAMPLE);
+}
+function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+
+/* ---------- manual fallback expander (inside detection panel) ---------- */
+
+function setFallbackOpen(open) {
+  $("manualFallback").hidden = !open;
+  $("manualToggle").setAttribute("aria-expanded", String(open));
+}
+function openFallback(reason) {
+  setFallbackOpen(true);
+  if (reason) $("fallbackNote").textContent = reason;
+}
+$("manualToggle").addEventListener("click", () => {
+  setFallbackOpen($("manualFallback").hidden);
+});
+
+/* ---------- rendering ---------- */
+
+function render() {
+  save();
+  // bill inputs (only set if not focused, to avoid cursor jumps)
+  setVal("billUnits", state.bill.units); setVal("billFixed", state.bill.fixed);
+  setVal("billOther", state.bill.other); setVal("billPrinted", state.bill.printed);
+  setVal("impPerKwh", state.impPerKwh);
+  setVal("fcUnitsSoFar", state.forecast.unitsSoFar);
+  setVal("fcDaysElapsed", state.forecast.daysElapsed);
+  setVal("fcDaysRemaining", state.forecast.daysRemaining);
+  setVal("fcTarget", state.forecast.targetUnits);
+  if (document.activeElement !== $("tariffPreset")) $("tariffPreset").value = state.tariffPreset;
+  setVal("gruhaSanctionedKw", state.gruha.sanctionedKw);
+  setVal("gruhaEntitlementUnits", state.gruha.entitlementUnits);
+  const isGruha = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  $("gruhaFields").hidden = !isGruha;
+  $("gruhaNote").hidden = !isGruha;
+  $("tariffPresetNote").textContent = isGruha
+    ? "Anonymised real-bill model loaded. Personal identifiers are not stored or shown."
+    : "Generic editable slabs. Select the Karnataka preset to load anonymised real-bill values: 140 units, 54 entitlement units, ₹574 net payable.";
+
+  const slabErr = isGruha ? null : validateSlabs(state.slabs);
+  const bill = isGruha
+    ? gruhaJyothiBill(state.bill.units, { ...state.gruha, otherAdjustment: state.bill.other })
+    : billForUnits(state.bill.units, state.slabs, state.bill.fixed, state.bill.other);
+  if (isGruha) state.bill.fixed = bill.fixedCharges;
+  const inference = state.inference.enabled
+    ? inferApplianceSplit({
+        totalUnits: state.bill.units,
+        days: state.inference.days,
+        appliances: buildInferenceAppliances(state.inference.selectedIds, state.inference),
+      })
+    : null;
+  // When split estimation is on, the culprit ranking shows the inferred
+  // split (plus any unexplained remainder); otherwise it shows the manual
+  // appliance list. The manual list still drives forecast and actions.
+  const culprits = inference && inference.rows.length
+    ? {
+        rows: [
+          ...inference.rows.map((r) => ({
+            name: r.name, kwh: r.units, sharePct: r.sharePct,
+            source: "inferred", confidence: r.confidence,
+            hoursPerDay: r.estimatedHoursPerDay, hoursRange: r.hoursRange,
+          })),
+          ...(inference.unexplainedRemainderUnits > 0.5 ? [{
+            name: "Unexplained remainder (unlisted / standby)",
+            kwh: inference.unexplainedRemainderUnits,
+            sharePct: Math.round((inference.unexplainedRemainderUnits / Math.max(1, state.bill.units)) * 10000) / 100,
+            source: "inferred", confidence: "low", hoursPerDay: 0,
+          }] : []),
+        ].sort((x, y) => y.kwh - x.kwh),
+        explainedKwh: inference.explainedUnits,
+        remainderKwh: inference.unexplainedRemainderUnits,
+        coverage: inference.coverage,
+        inferredSplit: true,
+      }
+    : rankCulprits(state.appliances, state.bill.units);
+  const burn = totalDailyKwh(state.appliances);
+  const fc = forecast({
+    unitsSoFar: state.forecast.unitsSoFar,
+    daysElapsed: state.forecast.daysElapsed,
+    daysRemaining: state.forecast.daysRemaining,
+    burnPerDay: burn,
+    slabs: state.slabs,
+    fixedCharges: state.bill.fixed,
+    otherCharges: state.bill.other,
+    targetUnits: state.forecast.targetUnits,
+    tariffPreset: state.tariffPreset,
+    gruhaJyothi: { ...state.gruha, otherAdjustment: 0 },
+  });
+  const actions = rankedActions(state.appliances, state.forecast.daysRemaining,
+    state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id
+      ? fc.topRate
+      : fc.crossing.status === "safe-this-cycle" ? fc.marginalRateNow : fc.topRate);
+  const drift = meterDrift(state.readings, burn);
+
+  renderSignalStrip(fc, culprits);
+  renderBill(bill, slabErr);
+  renderInference(inference);
+  renderCulprits(culprits);
+  renderAppliances(burn);
+  renderSlabEditor();
+  renderForecast(fc, slabErr);
+  renderActions(actions);
+  renderReadings(drift);
+  $("agentLines").innerHTML = explain({ culprits, forecastResult: fc, actions, drift, inference })
+    .map((l) => `<li>${escapeHtml(l)}</li>`).join("");
+}
+
+function setVal(id, v) { const el = $(id); if (document.activeElement !== el) el.value = v; }
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+function renderSignalStrip(fc, culprits) {
+  const top = culprits.rows[0];
+  const sig = fc.signal;
+  const isGruha = fc.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  const sigText = isGruha
+    ? sig === "red" ? "200-unit danger target near"
+      : sig === "amber" ? "Past subsidy entitlement" : "Within entitlement"
+    : sig === "red" ? "Slab crossing near"
+      : sig === "amber" ? "Burning above budget" : "Within budget";
+  $("signalStrip").innerHTML = `
+    <div class="status-line"><span class="dot ${sig}"></span><span class="v">${sigText}</span></div>
+    <div class="status-line"><span class="k">Projected bill</span><span class="v">${inr(fc.projectedBill.total)}</span></div>
+    <div class="status-line"><span class="k">Projected units</span><span class="v">${fc.projectedUnits}</span></div>
+    ${top ? `<div class="status-line"><span class="k">Top culprit</span><span class="v">${escapeHtml(top.name)} · ${top.sharePct}%</span></div>` : ""}`;
+}
+
+function renderBill(bill, slabErr) {
+  const printed = Number(state.bill.printed) || 0;
+  const diff = printed - bill.total;
+  const isGruha = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  $("breakdownHeading").textContent = isGruha ? "Bill breakdown — where the money went" : "Slab breakdown — where the money went";
+  $("breakdownCol1").textContent = isGruha ? "Component" : "Slab (units)";
+  $("billSummary").innerHTML = slabErr
+    ? `Slab error: ${escapeHtml(slabErr)}`
+    : isGruha
+      ? `<strong>Computed bill: ${inr(bill.total)} (net payable ${inr(bill.payableRounded)})</strong> — gross ${inr(bill.grossSubtotal)} minus Gruha Jyothi subsidy ${inr(bill.subsidy)}${bill.otherCharges ? ` plus other adjustment ${inr(bill.otherCharges)}` : ""}. ` +
+        `${bill.subsidyUnits} subsidy units, ${bill.chargeableUnits} chargeable units. Effective rate ₹${bill.effectiveRate}/unit. ` +
+        (printed ? (Math.abs(printed - bill.payableRounded) < 1
+          ? "Matches the printed net payable."
+          : `${inr(Math.abs(diff))} ${diff > 0 ? "above" : "below"} the printed total — check entitlement, sanctioned load and charges.`) : "")
+      : `<strong>Computed bill: ${inr(bill.total)}</strong> (energy ${inr(bill.energyCharge)} + fixed ${inr(bill.fixedCharges)} + other ${inr(bill.otherCharges)}).
+       Effective rate ₹${bill.effectiveRate}/unit.
+       ${printed ? (Math.abs(diff) < 1
+          ? "Matches the printed total."
+          : `${inr(Math.abs(diff))} ${diff > 0 ? "above" : "below"} the printed total — check the tariff slabs and charges; the bill itself may be wrong.`) : ""}`;
+  $("slabTable").querySelector("tbody").innerHTML = bill.breakdown.map((b) => isGruha
+    ? `<tr><td>${escapeHtml(b.label)}</td><td>${b.units ?? "—"}</td><td>${b.rate === null ? "—" : `₹${b.rate}`}</td><td>${b.amount < 0 ? "−" : ""}${inr(Math.abs(b.amount))}</td></tr>`
+    : `<tr><td>${b.from}–${b.to === null ? "above" : b.to}</td><td>${b.units}</td><td>₹${b.rate}</td><td>${inr(b.amount)}</td></tr>`).join("");
+}
+
+function renderCulprits(culprits) {
+  $("culprits").innerHTML = culprits.rows.map((r) => `
+    <div class="culprit">
+      <div class="culprit-head">
+        <span><strong>${escapeHtml(r.name)}</strong> <span class="badge ${r.source}">${r.source}</span></span>
+        <span class="meta">${r.kwh} units · ${r.sharePct}%${r.hoursRange ? ` · ~${r.hoursPerDay} h/day (${r.hoursRange.low}–${r.hoursRange.high})` : ""} · confidence ${r.confidence}</span>
+      </div>
+      <div class="bar"><div class="${r.source}" style="width:${Math.min(100, r.sharePct)}%"></div></div>
+    </div>`).join("") +
+    `<p class="note" style="margin-top:10px">${culprits.inferredSplit
+      ? `Estimated split explains ${Math.round(culprits.coverage * 100)}% of the billed total${culprits.remainderKwh > 0.5 ? `; ${culprits.remainderKwh} units are unexplained by the selected appliances` : ""}.`
+      : `Listed appliances explain ${Math.round(culprits.coverage * 100)}% of the bill.`}</p>`;
+}
+
+function renderInference(inference) {
+  $("inferenceToggle").checked = state.inference.enabled;
+  $("inferencePanel").hidden = !state.inference.enabled;
+  setVal("inferenceDays", state.inference.days);
+  if (!state.inference.enabled) return;
+  // Rebuilding the checkbox list would clobber a watts field being edited.
+  if (!document.activeElement?.closest?.("#inferenceAppliances")) {
+    $("inferenceAppliances").innerHTML = APPLIANCE_PRIORS.map((p) => {
+      const selected = state.inference.selectedIds.includes(p.id);
+      const watts = state.inference.wattsOverrides[p.id] ?? p.watts;
+      const measured = state.inference.wattsSource[p.id] === "measured";
+      return `<div class="inference-app${selected ? "" : " off"}">
+        <input type="checkbox" data-inference-id="${p.id}" ${selected ? "checked" : ""}
+               aria-label="Include ${escapeHtml(p.name)} in the split estimate">
+        <label data-inference-label="${p.id}"><span><strong>${escapeHtml(p.name)}</strong>
+          ${measured ? '<span class="badge measured">measured watts</span>' : ""}
+          <span class="prior-note">typical ${p.minHours}–${p.maxHours} h/day · ${escapeHtml(p.note)}</span></span></label>
+        <span class="watts-field">Watts
+          <input type="number" min="1" step="1" value="${watts}" data-inference-watts="${p.id}"
+                 aria-label="${escapeHtml(p.name)} watts"></span>
+      </div>`;
+    }).join("");
+    document.querySelectorAll("[data-inference-id]").forEach((box) =>
+      box.addEventListener("change", () => {
+        const id = box.dataset.inferenceId;
+        state.inference.selectedIds = box.checked
+          ? [...new Set([...state.inference.selectedIds, id])]
+          : state.inference.selectedIds.filter((x) => x !== id);
+        render();
+      }));
+    document.querySelectorAll("[data-inference-label]").forEach((label) =>
+      label.addEventListener("click", () => {
+        const box = document.querySelector(`[data-inference-id="${label.dataset.inferenceLabel}"]`);
+        if (box) { box.checked = !box.checked; box.dispatchEvent(new Event("change")); }
+      }));
+    document.querySelectorAll("[data-inference-watts]").forEach((inp) =>
+      inp.addEventListener("change", () => {
+        const id = inp.dataset.inferenceWatts;
+        const v = Number(inp.value);
+        if (v > 0) state.inference.wattsOverrides[id] = v;
+        else delete state.inference.wattsOverrides[id];
+        // Hand-edited watts are no longer a pulse measurement.
+        if (state.inference.wattsSource[id] === "measured" &&
+            v !== KARNATAKA_INFERENCE_DEFAULTS.wattsOverrides[id]) {
+          delete state.inference.wattsSource[id];
+        }
+        render();
+      }));
+  }
+  if (!inference || !inference.rows.length) {
+    $("inferenceResult").innerHTML =
+      `<p class="note">Select at least one appliance and enter the billed units above — the estimated split will appear here.</p>`;
+    return;
+  }
+  const statusLine =
+    inference.status === "matched"
+      ? `Estimated hours reproduce the billed <strong>${inference.totalUnits} units</strong> over ${inference.days} days (typical-use priors alone would give ${inference.priorUnits} units).`
+      : inference.status === "under-explained"
+        ? `Even at maximum plausible hours the selected appliances explain only <strong>${inference.explainedUnits} of ${inference.totalUnits} units</strong> — <strong>${inference.unexplainedRemainderUnits} units unexplained</strong>. Something unlisted is running; add it above or measure with the camera.`
+        : `Even at minimum plausible hours the selected appliances exceed the bill by <strong>${inference.overExplainedUnits} units</strong> — a selected appliance probably runs less than typical, or is not present.`;
+  $("inferenceResult").innerHTML = `
+    <div class="readout">${statusLine}</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Appliance</th><th>Est. h/day</th><th>Units</th><th>Share</th><th>Confidence</th></tr></thead>
+      <tbody>${inference.rows.map((r) => `<tr>
+        <td><strong>${escapeHtml(r.name)}</strong> <span class="badge inferred">inferred</span>
+          ${r.wattsSource === "measured" ? '<span class="badge measured">measured watts</span>' : ""}
+          <span class="range">${r.watts}W</span></td>
+        <td>~${r.estimatedHoursPerDay} <span class="range">(${r.hoursRange.low}–${r.hoursRange.high})</span></td>
+        <td>${r.units} <span class="range">(${r.unitsRange.low}–${r.unitsRange.high})</span></td>
+        <td>${r.sharePct}%</td>
+        <td>${r.confidence}</td>
+      </tr>`).join("")}
+      ${inference.unexplainedRemainderUnits > 0.5 ? `<tr>
+        <td><strong>Unexplained remainder</strong> <span class="badge inferred">inferred</span></td>
+        <td>—</td><td>${inference.unexplainedRemainderUnits}</td>
+        <td>${Math.round((inference.unexplainedRemainderUnits / Math.max(1, inference.totalUnits)) * 1000) / 10}%</td>
+        <td>low</td></tr>` : ""}
+      </tbody>
+    </table></div>`;
+}
+
+function renderAppliances(burn) {
+  $("applianceList").innerHTML = state.appliances.map((a, i) => `
+    <div class="appliance" data-i="${i}">
+      <label class="field">Name <input data-f="name" value="${escapeHtml(a.name)}"></label>
+      <label class="field">Watts <input data-f="watts" type="number" min="0" value="${a.watts}"></label>
+      <label class="field">Hours / day <input data-f="hoursPerDay" type="number" min="0" step="0.25" value="${a.hoursPerDay}"></label>
+      <label class="field">Days <input data-f="days" type="number" min="0" max="31" value="${a.days}"></label>
+      <button class="icon-btn" data-del="${i}" title="Remove appliance" aria-label="Remove ${escapeHtml(a.name)}">×</button>
+      <span class="kwh">= ${applianceMonthlyKwh(a).toFixed(1)} units/month · source ${a.source || "manual"}</span>
+    </div>`).join("");
+  $("applianceSummary").innerHTML =
+    `<strong>Total burn: ${burn.toFixed(2)} units/day</strong> from this list. This burn rate drives the month-end forecast, and these entries label camera-detected load jumps.`;
+  $("fallbackSummary").textContent = state.appliances.length
+    ? `${state.appliances.length} appliances · ${burn.toFixed(2)} units/day`
+    : "No appliances listed";
+  document.querySelectorAll("#applianceList input").forEach((inp) => {
+    inp.addEventListener("change", () => {
+      const i = Number(inp.closest(".appliance").dataset.i);
+      const f = inp.dataset.f;
+      state.appliances[i][f] = f === "name" ? inp.value : Number(inp.value) || 0;
+      render();
+    });
+  });
+  document.querySelectorAll("[data-del]").forEach((btn) =>
+    btn.addEventListener("click", () => { state.appliances.splice(Number(btn.dataset.del), 1); render(); }));
+}
+
+function renderSlabEditor() {
+  if (state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id) {
+    $("slabEditor").innerHTML = `<p class="note">Karnataka LT-1 + Gruha Jyothi preset: energy ₹5.80/unit, FPPCA ₹0.03/unit,
+      P&amp;G surcharge ₹0.35/unit, fixed ₹150 per sanctioned kW, tax 9% of energy charge.
+      Subsidy covers fixed charges plus the entitlement units set in section 02.
+      Forecast thresholds: entitlement units, then the user-set 200-unit danger target
+      (not a verified scheme rule).</p>`;
+    return;
+  }
+  if (document.activeElement?.closest?.("#slabEditor")) return; // don't clobber typing
+  $("slabEditor").innerHTML = state.slabs.map((s, i) => `
+    <div class="slab-row">
+      <label class="field">Slab ${i + 1} up to (units)${s.upTo === null ? " — open" : ""}
+        <input data-slab="${i}" data-f="upTo" type="number" min="0" value="${s.upTo === null ? "" : s.upTo}" placeholder="Open (last slab)"></label>
+      <label class="field">Rate ₹/unit <input data-slab="${i}" data-f="rate" type="number" min="0" step="0.1" value="${s.rate}"></label>
+    </div>`).join("");
+  document.querySelectorAll("#slabEditor input").forEach((inp) => {
+    inp.addEventListener("change", () => {
+      const i = Number(inp.dataset.slab);
+      if (inp.dataset.f === "upTo") state.slabs[i].upTo = inp.value === "" ? null : Number(inp.value);
+      else state.slabs[i].rate = Number(inp.value) || 0;
+      render();
+    });
+  });
+}
+
+function renderForecast(fc, slabErr) {
+  const c = fc.crossing;
+  const isGruha = fc.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  let crossingText;
+  if (slabErr) {
+    crossingText = "Fix the tariff slabs first.";
+  } else if (isGruha) {
+    const entitlementText =
+      c.status === "already-crossed" ? `Subsidy entitlement (${c.threshold} units) is already crossed. Extra units are chargeable at about ₹${fc.topRate}/unit; the entitlement subsidy still applies.` :
+      c.status === "crosses-this-cycle" ? `Subsidy entitlement (${c.threshold} units) crosses on <strong>${c.date}</strong> (in ~${c.daysToCross} days). After that, extra units are chargeable at about ₹${fc.topRate}/unit.` :
+      `Subsidy entitlement (${c.threshold} units) will not cross this cycle if the burn rate holds.`;
+    const d = fc.dangerCrossing;
+    const dangerText =
+      d.status === "already-crossed" ? `User-set danger target (${d.threshold} units) is already crossed.` :
+      d.status === "crosses-this-cycle" ? `User-set danger target (${d.threshold} units) crosses on <strong>${d.date}</strong> (in ~${d.daysToCross} days).` :
+      `User-set danger target (${d.threshold} units) will not cross this cycle if the burn rate holds.`;
+    crossingText = `${entitlementText}<br>${dangerText} <span class="note">The ${d.threshold}-unit line is a warning target set in this app, not a verified Gruha Jyothi rule.</span>`;
+  } else {
+    crossingText =
+      c.status === "already-crossed" ? `The costly slab (${c.threshold} units) is already crossed. Every extra unit costs ₹${fc.topRate}.` :
+      c.status === "crosses-this-cycle" ? `The costly slab (${c.threshold} units) crosses on <strong>${c.date}</strong> (in ~${c.daysToCross} days). After that, every unit costs ₹${fc.topRate}.` :
+      c.status === "safe-this-cycle" ? `The costly slab (${c.threshold} units) will not cross this cycle if the burn rate holds.` :
+      "Only one slab is defined, so there is no costly-slab crossing.";
+  }
+  $("forecastOut").innerHTML = `
+    <div class="readout">
+      Burn rate <strong>${fc.burnPerDay} units/day</strong>
+      ${fc.observedBurnPerDay ? `(observed so far ${fc.observedBurnPerDay}/day)` : ""} ·
+      Projected <strong>${fc.projectedUnits} units → ${inr(fc.projectedBill.total)}</strong><br>
+      ${crossingText}<br>
+      ${fc.dailyBudget !== null ? `Daily budget for the ${fc.targetUnits}-unit target: <strong>${fc.dailyBudget} units/day</strong> ${fc.burnPerDay > fc.dailyBudget ? "— currently above budget" : "— within budget"}` : ""}
+    </div>`;
+  drawChart(fc);
+}
+
+function drawChart(fc) {
+  const svg = $("forecastChart");
+  const totalDays = Math.max(1, state.forecast.daysElapsed + state.forecast.daysRemaining);
+  const isGruha = fc.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  const threshold = isGruha ? fc.dangerThreshold : (fc.crossing.threshold ?? fc.projectedUnits);
+  const entitlement = isGruha ? fc.entitlementUnits : null;
+  const maxY = Math.max(fc.projectedUnits, threshold, entitlement || 0) * 1.15;
+  const X = (d) => 45 + (d / totalDays) * 530;
+  const Y = (u) => 190 - (u / maxY) * 165;
+  const pts = [];
+  for (let d = 0; d <= totalDays; d++) {
+    const u = d <= state.forecast.daysElapsed
+      ? (state.forecast.unitsSoFar / Math.max(1, state.forecast.daysElapsed)) * d
+      : state.forecast.unitsSoFar + fc.burnPerDay * (d - state.forecast.daysElapsed);
+    pts.push(`${X(d).toFixed(1)},${Y(u).toFixed(1)}`);
+  }
+  svg.innerHTML = `
+    <line x1="45" y1="${Y(threshold)}" x2="575" y2="${Y(threshold)}" stroke="#b91c1c" stroke-dasharray="6 5" stroke-width="1.5"/>
+    <text x="50" y="${Y(threshold) - 8}" fill="#b91c1c" font-size="12">${isGruha ? `user-set danger target ${threshold} units` : `costly slab ${threshold} units (₹${fc.topRate}/unit)`}</text>
+    ${entitlement ? `<line x1="45" y1="${Y(entitlement)}" x2="575" y2="${Y(entitlement)}" stroke="#92400e" stroke-dasharray="3 5" stroke-width="1.5"/>
+    <text x="50" y="${Y(entitlement) - 8}" fill="#92400e" font-size="12">subsidy entitlement ${entitlement} units</text>` : ""}
+    <polyline points="${pts.join(" ")}" fill="none" stroke="#b45309" stroke-width="2.5" stroke-linejoin="round"/>
+    <circle cx="${X(state.forecast.daysElapsed)}" cy="${Y(state.forecast.unitsSoFar)}" r="4.5" fill="#1a1a18"/>
+    <text x="${X(state.forecast.daysElapsed) + 10}" y="${Y(state.forecast.unitsSoFar) - 10}" fill="#1a1a18" font-size="12">today: ${state.forecast.unitsSoFar} units</text>
+    <text x="50" y="212" fill="#6f6c63" font-size="11">days</text>
+    <text x="470" y="212" fill="#6f6c63" font-size="11">projected ${fc.projectedUnits} units</text>`;
+}
+
+function renderActions(actions) {
+  $("actionsList").innerHTML = actions.length
+    ? actions.map((a) => `<li>${escapeHtml(a.action)} — ${a.unitsSaved} units, <span class="save">~${inr(a.rupeesSaved)} saved</span> this cycle</li>`).join("")
+    : "<li>Add appliances in the manual fallback and ranked actions will appear here.</li>";
+}
+
+function renderReadings(drift) {
+  $("readingsList").innerHTML = state.readings.length
+    ? [...state.readings].sort((a, b) => a.date.localeCompare(b.date)).map((r) => `
+      <div class="reading-row"><span>${r.date}</span><strong>${r.reading} units</strong>
+      <button class="icon-btn" data-del-reading="${r.date}|${r.reading}" aria-label="Delete reading">×</button></div>`).join("")
+    : `<p class="note">No readings yet. Add today's meter reading, then another in a few days — the drift will speak for itself.</p>`;
+  document.querySelectorAll("[data-del-reading]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const [date, reading] = btn.dataset.delReading.split("|");
+      state.readings = state.readings.filter((r) => !(r.date === date && String(r.reading) === reading));
+      render();
+    }));
+  $("driftOut").innerHTML =
+    drift.status === "ok"
+      ? `Actual burn <strong>${drift.actualBurnPerDay} units/day</strong> (${drift.fromDate} → ${drift.toDate}, ${drift.unitsUsed} units).
+         Forecast burn ${drift.expectedBurnPerDay}/day — drift <strong>${drift.driftPct > 0 ? "+" : ""}${drift.driftPct}%</strong>
+         (${drift.verdict === "burning-faster" ? "burning faster; the crossing will arrive sooner" :
+            drift.verdict === "burning-slower" ? "burning slower; good news" : "on track"}).`
+      : drift.status === "reading-went-backwards"
+        ? "A reading went backwards — a wrong entry, or the meter was replaced? Please check."
+        : "Drift needs at least two readings on different days.";
+}
+
+/* ---------- inputs wiring ---------- */
+
+function bindNumber(id, apply) {
+  $(id).addEventListener("change", (e) => { apply(Number(e.target.value) || 0); render(); });
+}
+bindNumber("billUnits", (v) => (state.bill.units = v));
+bindNumber("billFixed", (v) => (state.bill.fixed = v));
+bindNumber("billOther", (v) => (state.bill.other = v));
+bindNumber("billPrinted", (v) => (state.bill.printed = v));
+bindNumber("impPerKwh", (v) => (state.impPerKwh = v || 3200));
+bindNumber("fcUnitsSoFar", (v) => (state.forecast.unitsSoFar = v));
+bindNumber("fcDaysElapsed", (v) => (state.forecast.daysElapsed = v));
+bindNumber("fcDaysRemaining", (v) => (state.forecast.daysRemaining = v));
+bindNumber("fcTarget", (v) => (state.forecast.targetUnits = v));
+bindNumber("gruhaSanctionedKw", (v) => (state.gruha.sanctionedKw = v));
+bindNumber("gruhaEntitlementUnits", (v) => (state.gruha.entitlementUnits = v));
+bindNumber("inferenceDays", (v) => (state.inference.days = Math.min(62, Math.max(1, v || 30))));
+$("inferenceToggle").addEventListener("change", (e) => {
+  state.inference.enabled = e.target.checked;
+  render();
+});
+$("tariffPreset").addEventListener("change", (e) => {
+  state.tariffPreset = e.target.value;
+  if (state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id) {
+    // Anonymised real-bill pilot values; no identifiers.
+    state.bill = { units: 140, fixed: 450, other: -2.48, printed: 574 };
+    state.gruha = { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 };
+    state.forecast.targetUnits = 200;
+    // Real-bill split estimate: geyser at measured pulse watts, not label.
+    state.inference = {
+      enabled: true,
+      days: KARNATAKA_INFERENCE_DEFAULTS.days,
+      selectedIds: [...KARNATAKA_INFERENCE_DEFAULTS.selectedIds],
+      wattsOverrides: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsOverrides },
+      wattsSource: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsSource },
+    };
+  }
+  render();
+});
+
+$("presets").innerHTML = PRESETS.map((p, i) =>
+  `<button type="button" data-preset="${i}">+ ${p.name} ${p.watts}W</button>`).join("");
+document.querySelectorAll("[data-preset]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    state.appliances.push({ ...PRESETS[Number(btn.dataset.preset)], source: "manual" });
+    render();
+  }));
+
+$("addAppliance").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  state.appliances.push({
+    name: String(fd.get("name")).trim(),
+    watts: Number(fd.get("watts")) || 0,
+    hoursPerDay: Number(fd.get("hoursPerDay")) || 0,
+    days: Number(fd.get("days")) || 30,
+    source: "manual",
+  });
+  e.target.reset(); e.target.querySelector('[name="days"]').value = 30;
+  render();
+});
+
+$("addReading").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  state.readings.push({ date: String(fd.get("date")), reading: Number(fd.get("reading")) });
+  e.target.reset();
+  render();
+});
+
+$("resetSample").addEventListener("click", () => { state = structuredClone(SAMPLE); render(); });
+$("exportJson").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "nabz-data.json"; a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+/* ---------- simulated pulse (DEMO SIGNAL) ---------- */
+
+const sim = { base: 250, heater: false, geyser: false, blinks: [], nextBlink: performance.now() + 800, lastEstimate: null, stableWatts: null };
+function simTrueWatts() { return sim.base + (sim.heater ? 2000 : 0) + (sim.geyser ? 2000 : 0); }
+
+setInterval(() => {
+  const now = performance.now();
+  const intervalMs = intervalForWatts(simTrueWatts(), state.impPerKwh) * 1000;
+  if (sim.blinks.length < 2) {
+    // Low loads pulse slowly (180W @3200 imp/kWh = every 6.25s). Show the
+    // wait honestly instead of faking instant watts.
+    const waited = ((now - (sim.blinks[sim.blinks.length - 1] ?? now)) / 1000).toFixed(1);
+    $("simMeta").textContent = `Waiting for next pulse… ${waited}s (demo signal; low load means a slow pulse — that is normal)`;
+  }
+  if (now >= sim.nextBlink) {
+    sim.blinks.push(now);
+    sim.blinks = sim.blinks.filter((t) => now - t < 20000).slice(-14);
+    sim.nextBlink = now + intervalMs;
+    const led = $("simLed");
+    led.classList.add("on");
+    setTimeout(() => led.classList.remove("on"), 110);
+    const est = estimateWatts(sim.blinks, state.impPerKwh);
+    if (est.watts !== null) {
+      $("simWatts").textContent = est.watts.toLocaleString("en-IN");
+      $("simMeta").textContent =
+        `Demo signal · true load ${simTrueWatts()}W · blink interval ${est.medianIntervalSec}s · ${est.blinkCount} blinks · confidence ${est.confidence}`;
+      if (sim.stableWatts !== null && Math.abs(est.watts - sim.stableWatts) >= 400 && est.confidence !== "low") {
+        const jump = classifyJump(est.watts - sim.stableWatts, state.appliances);
+        $("simJump").textContent = jump.matched
+          ? `${Math.abs(jump.deltaWatts)}W jump — ${jump.label} ${jump.direction.toUpperCase()} (match error ${jump.matchErrorPct}%)`
+          : `${Math.abs(jump.deltaWatts)}W jump — unknown load; label it in the manual fallback`;
+        $("pulseVerdict").textContent = pulseVerdict(est, jump);
+        sim.stableWatts = est.watts;
+      } else if (sim.stableWatts === null && est.confidence !== "low") {
+        sim.stableWatts = est.watts;
+      }
+      sim.lastEstimate = est;
+    }
+  }
+}, 40);
+
+function wireToggle(id, key, label) {
+  $(id).addEventListener("click", () => {
+    sim[key] = !sim[key];
+    sim.blinks = []; // fresh estimation window after a load change
+    sim.nextBlink = performance.now() + 150;
+    const btn = $(id);
+    btn.setAttribute("aria-pressed", String(sim[key]));
+    btn.textContent = `${label} — ${sim[key] ? "ON" : "OFF"}`;
+  });
+}
+wireToggle("toggleHeater", "heater", "Heater 2000W");
+wireToggle("toggleGeyser", "geyser", "Geyser 2000W");
+
+/* ---------- real camera pulse ---------- */
+
+const cam = { stream: null, raf: null, roi: { x: 0.5, y: 0.5 }, samples: [], lastStable: null, lowContrastSince: null };
+
+$("startCam").addEventListener("click", async () => {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $("camReadout").innerHTML = "Camera access is not available in this browser. The manual fallback below and the simulated pulse both work without it.";
+    openFallback("Camera is unavailable here, so manual entry is open. List the appliances by hand — this list drives the culprit ranking and month-end forecast.");
+    return;
+  }
+  try {
+    cam.stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false,
+    });
+    const video = $("camVideo");
+    video.srcObject = cam.stream;
+    await video.play();
+    $("camPlaceholder").hidden = true;
+    $("startCam").disabled = true; $("stopCam").disabled = false;
+    cam.lowContrastSince = null;
+    $("camReadout").innerHTML = "Camera is on. <strong>Tap the LED in the frame</strong> to select it, and hold the phone steady.";
+    sampleCamera();
+  } catch (err) {
+    $("camReadout").innerHTML = `Camera could not start (${escapeHtml(err.name || "error")}). Grant permission and retry, or use the manual fallback below.`;
+    openFallback("The camera could not start, so manual entry is open. List the appliances by hand — this list drives the culprit ranking and month-end forecast.");
+  }
+});
+
+$("stopCam").addEventListener("click", stopCamera);
+function stopCamera() {
+  cam.stream?.getTracks().forEach((t) => t.stop());
+  cam.stream = null;
+  if (cam.raf) cancelAnimationFrame(cam.raf);
+  $("camPlaceholder").hidden = false;
+  $("startCam").disabled = false; $("stopCam").disabled = true;
+}
+
+$("camVideo").addEventListener("click", (e) => {
+  const rect = e.target.getBoundingClientRect();
+  cam.roi = { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
+  cam.samples = [];
+  cam.lowContrastSince = null;
+  const marker = $("roiMarker");
+  marker.hidden = false;
+  marker.style.left = `${cam.roi.x * 100}%`;
+  marker.style.top = `${cam.roi.y * 100}%`;
+});
+
+function sampleCamera() {
+  const video = $("camVideo"), canvas = $("camCanvas"), ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const tick = () => {
+    if (!cam.stream) return;
+    if (video.readyState >= 2) {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const cx = Math.floor(cam.roi.x * canvas.width), cy = Math.floor(cam.roi.y * canvas.height);
+      const r = 7;
+      const img = ctx.getImageData(Math.max(0, cx - r), Math.max(0, cy - r), r * 2, r * 2).data;
+      let sum = 0, n = 0;
+      for (let i = 0; i < img.length; i += 4) { sum += 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2]; n++; }
+      const now = performance.now();
+      cam.samples.push({ t: now, brightness: sum / n });
+      cam.samples = cam.samples.filter((s) => now - s.t < 25000);
+      if (cam.samples.length % 10 === 0) updateCameraEstimate();
+    }
+    cam.raf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+function updateCameraEstimate() {
+  const { blinks, contrast } = detectBlinks(cam.samples);
+  const est = estimateWatts(blinks, state.impPerKwh, { contrast });
+  if (est.watts === null) {
+    const sinceBlink = blinks.length ? ((performance.now() - blinks[blinks.length - 1]) / 1000).toFixed(1) : null;
+    const lowContrast = contrast < 25;
+    if (lowContrast) {
+      // Persistent low contrast means the LED probably is not in frame:
+      // surface the manual fallback inline instead of leaving a dead end.
+      cam.lowContrastSince ??= performance.now();
+      if (performance.now() - cam.lowContrastSince > 6000 && $("manualFallback").hidden) {
+        openFallback("The camera cannot see a clear LED pulse (low contrast), so manual entry is open. You can keep adjusting the camera, or list the appliances by hand.");
+      }
+    } else {
+      cam.lowContrastSince = null;
+    }
+    $("camReadout").innerHTML =
+      `Waiting for next pulse… ${blinks.length} blinks so far${sinceBlink ? `, last blink ${sinceBlink}s ago` : ""}, contrast ${Math.round(contrast)}. Low load pulses slowly (180W at 3200 imp/kWh is one blink every ~6.25s). ` +
+      (lowContrast
+        ? "Contrast is low — tap the LED to select it, move closer, or dim the room. The manual fallback below works meanwhile."
+        : "Hold the phone steady and give it a few more seconds.");
+    return;
+  }
+  cam.lowContrastSince = null;
+  $("camReadout").innerHTML =
+    `<strong>Live load ~${est.watts.toLocaleString("en-IN")}W</strong> · ${est.blinkCount} blinks · interval ${est.medianIntervalSec}s · contrast ${Math.round(contrast)} · confidence <strong>${est.confidence}</strong>`;
+  let jump = null;
+  if (cam.lastStable !== null && Math.abs(est.watts - cam.lastStable) >= 400 && est.confidence !== "low") {
+    jump = classifyJump(est.watts - cam.lastStable, state.appliances);
+    cam.lastStable = est.watts;
+  } else if (cam.lastStable === null && est.confidence !== "low") {
+    cam.lastStable = est.watts;
+  }
+  $("pulseVerdict").textContent = pulseVerdict(est, jump);
+}
+
+
+/* ---------- bill photo upload + OCR (in-browser, confirm before apply) ---------- */
+
+const billOcr = { objectUrl: null, fields: null };
+const TESSERACT_CDN = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+let tesseractPromise = null;
+
+function loadTesseract() {
+  // Loaded lazily, only when a bill photo is actually uploaded, so the
+  // rest of the app keeps working fully offline.
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  tesseractPromise ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = TESSERACT_CDN;
+    script.onload = () => resolve(window.Tesseract);
+    script.onerror = () => { tesseractPromise = null; reject(new Error("OCR library could not load")); };
+    document.head.appendChild(script);
+  });
+  return tesseractPromise;
+}
+
+function setBillStatus(text, progressPct = null) {
+  $("billOcrStatus").textContent = text;
+  const bar = $("billProgress");
+  if (progressPct === null) { bar.hidden = true; return; }
+  bar.hidden = false;
+  $("billProgressBar").style.width = `${Math.round(progressPct * 100)}%`;
+}
+
+// Upscale small photos and convert to grayscale with contrast stretch:
+// Tesseract reads printed bills noticeably better this way.
+async function preprocessForOcr(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(2.5, Math.max(1, 1800 / Math.max(bitmap.width, bitmap.height)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    let g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    g = Math.max(0, Math.min(255, (g - 128) * 1.25 + 128));
+    d[i] = d[i + 1] = d[i + 2] = g;
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+async function handleBillFile(file, displayName) {
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    $("billPreview").hidden = false;
+    setBillStatus("That file is not an image. Choose a photo of the bill (JPG or PNG).");
+    return;
+  }
+  if (billOcr.objectUrl) URL.revokeObjectURL(billOcr.objectUrl);
+  billOcr.objectUrl = URL.createObjectURL(file);
+  billOcr.fields = null;
+  $("billPreviewImg").src = billOcr.objectUrl;
+  $("billFileName").textContent = displayName || file.name || "Bill photo";
+  $("billPreview").hidden = false;
+  $("billExtracted").hidden = true;
+  setBillStatus("Loading the text reader…", 0.02);
+  try {
+    const Tesseract = await loadTesseract();
+    setBillStatus("Preparing the photo…", 0.08);
+    const canvas = await preprocessForOcr(file);
+    const { data } = await Tesseract.recognize(canvas, "eng", {
+      logger: (m) => {
+        if (m.status === "recognizing text") {
+          setBillStatus(`Reading bill text… ${Math.round(m.progress * 100)}%`, 0.1 + m.progress * 0.9);
+        } else if (m.status) {
+          setBillStatus(`Reading bill text (${m.status})…`, 0.1);
+        }
+      },
+    });
+    const { fields } = parseBillText(data.text);
+    billOcr.fields = fields;
+    setBillStatus(Object.keys(fields).length
+      ? "Text read. Check the values below, correct anything wrong, then apply."
+      : "No bill values could be identified in this photo. Try a straighter, brighter photo — or type the values below.");
+    renderExtracted(fields);
+  } catch (err) {
+    setBillStatus("Text reading failed here (the OCR library needs a network connection the first time). " +
+      "Your photo was not uploaded anywhere. Type the bill values below instead — everything else works the same.");
+    $("billExtracted").hidden = true;
+  }
+}
+
+function renderExtracted(fields) {
+  const rows = BILL_FIELD_LABELS.filter(([key]) => fields[key]);
+  $("billExtracted").hidden = rows.length === 0;
+  if (!rows.length) return;
+  $("billExtractedFields").innerHTML = rows.map(([key, label]) => {
+    const f = fields[key];
+    const isText = key === "billingPeriod" || key === "readingDate";
+    return `<div class="extracted-row">
+      <label for="ocr-${key}"><strong>${label}</strong><span class="conf ${f.confidence}">${f.confidence}</span></label>
+      <input id="ocr-${key}" data-ocr-field="${key}" ${isText ? "" : 'type="number" min="0" step="0.01"'}
+             value="${escapeHtml(f.value)}">
+      <span class="src">Read from: ${escapeHtml(f.source)}</span>
+    </div>`;
+  }).join("");
+  $("billExtractedNote").textContent =
+    "Nothing has been applied yet. Energy charges, meter readings, entitlement/subsidy/chargeable units " +
+    "and reading date are shown for cross-checking; applying updates billed units, fixed charges, other " +
+    "charges and the printed total. If entitlement or subsidy units are present, the Karnataka LT-1 + " +
+    "Gruha Jyothi preset is selected. Then the breakdown, culprit ranking and forecast recalculate.";
+}
+
+$("billApplyBtn").addEventListener("click", () => {
+  const get = (key) => {
+    const el = document.querySelector(`[data-ocr-field="${key}"]`);
+    return el && el.value !== "" ? Number(el.value) : null;
+  };
+  const units = get("units"), fixed = get("fixedCharges"),
+        other = get("otherCharges"), payable = get("amountPayable"),
+        entitlement = get("entitlementUnits"), subsidy = get("subsidyUnits");
+  if (units !== null) state.bill.units = units;
+  if (fixed !== null) state.bill.fixed = fixed;
+  if (other !== null) state.bill.other = other;
+  if (payable !== null) state.bill.printed = payable;
+  if (entitlement !== null || subsidy !== null) {
+    state.tariffPreset = KARNATAKA_LT1_GRUHA_JYOTHI.id;
+    state.gruha.entitlementUnits = entitlement ?? subsidy;
+    if (fixed !== null && fixed > 0) state.gruha.sanctionedKw = Math.round((fixed / 150) * 10) / 10;
+    state.gruha.otherAdjustment = other ?? 0;
+    state.forecast.targetUnits = 200;
+    state.inference.enabled = true;
+  }
+  render();
+  setBillStatus("Applied. The bill breakdown, culprit ranking and forecast now use these bill values. " +
+    "Edit any value below if the photo was misread.");
+  document.querySelector(".manual-h")?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+$("billDiscardBtn").addEventListener("click", () => {
+  billOcr.fields = null;
+  $("billExtracted").hidden = true;
+  setBillStatus("Extracted values discarded. The bill values below are unchanged.");
+});
+
+function clearBillPhoto() {
+  if (billOcr.objectUrl) URL.revokeObjectURL(billOcr.objectUrl);
+  billOcr.objectUrl = null; billOcr.fields = null;
+  $("billPreview").hidden = true;
+  $("billExtracted").hidden = true;
+  $("billFile").value = ""; $("billCameraFile").value = "";
+}
+$("billRemoveBtn").addEventListener("click", clearBillPhoto);
+$("billReplaceBtn").addEventListener("click", () => $("billFile").click());
+$("billChooseBtn").addEventListener("click", (e) => { e.stopPropagation(); $("billFile").click(); });
+$("billCameraBtn").addEventListener("click", (e) => { e.stopPropagation(); $("billCameraFile").click(); });
+$("billFile").addEventListener("change", (e) => handleBillFile(e.target.files[0]));
+$("billCameraFile").addEventListener("change", (e) => handleBillFile(e.target.files[0], "Bill photo (camera)"));
+
+const dropzone = $("billDropzone");
+dropzone.addEventListener("click", () => $("billFile").click());
+dropzone.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("billFile").click(); }
+});
+for (const ev of ["dragenter", "dragover"]) {
+  dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
+}
+for (const ev of ["dragleave", "drop"]) {
+  dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.remove("dragover"); });
+}
+dropzone.addEventListener("drop", (e) => handleBillFile(e.dataTransfer.files[0]));
+
+$("billSampleBtn").addEventListener("click", async () => {
+  try {
+    setBillStatus("Loading the sample bill image…");
+    $("billPreview").hidden = false;
+    const svgText = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"1060\" viewBox=\"0 0 800 1060\">\n  <rect width=\"800\" height=\"1060\" fill=\"#ffffff\"/>\n  <rect x=\"24\" y=\"24\" width=\"752\" height=\"1012\" fill=\"none\" stroke=\"#1a1a18\" stroke-width=\"3\"/>\n  <text x=\"400\" y=\"84\" text-anchor=\"middle\" font-family=\"Arial, sans-serif\" font-size=\"34\" font-weight=\"bold\" fill=\"#1a1a18\">SAMPLE ELECTRICITY BILL</text>\n  <text x=\"400\" y=\"122\" text-anchor=\"middle\" font-family=\"Arial, sans-serif\" font-size=\"20\" fill=\"#44423c\">Sample data for testing bill photo reading - not a real bill</text>\n  <line x1=\"56\" y1=\"150\" x2=\"744\" y2=\"150\" stroke=\"#1a1a18\" stroke-width=\"2\"/>\n  <g font-family=\"Arial, sans-serif\" font-size=\"27\" fill=\"#1a1a18\">\n    <text x=\"64\" y=\"216\">Billing Period: 01/12/2026 to 31/12/2026</text>\n    <text x=\"64\" y=\"282\">Previous Reading: 1286</text>\n    <text x=\"64\" y=\"348\">Current Reading: 1754</text>\n    <text x=\"64\" y=\"414\">Units Consumed: 468</text>\n    <line x1=\"56\" y1=\"458\" x2=\"744\" y2=\"458\" stroke=\"#b9b3a2\" stroke-width=\"2\"/>\n    <text x=\"64\" y=\"524\">Energy Charges: Rs 2744.00</text>\n    <text x=\"64\" y=\"590\">Fixed Charges: Rs 150.00</text>\n    <text x=\"64\" y=\"656\">Other Charges: Rs 110.00</text>\n    <line x1=\"56\" y1=\"700\" x2=\"744\" y2=\"700\" stroke=\"#1a1a18\" stroke-width=\"2\"/>\n    <text x=\"64\" y=\"776\" font-size=\"34\" font-weight=\"bold\">Amount Payable: Rs 3004.00</text>\n    <text x=\"64\" y=\"852\" font-size=\"22\" fill=\"#44423c\">Due Date: 15/01/2027</text>\n    <text x=\"64\" y=\"912\" font-size=\"22\" fill=\"#44423c\">Tariff: Domestic - sample slab rates apply</text>\n  </g>\n</svg>\n";
+    const img = new Image();
+    const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+    await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200; canvas.height = 1590;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    URL.revokeObjectURL(url);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    await handleBillFile(new File([blob], "sample-bill.png", { type: "image/png" }),
+      "sample-bill.png (labelled sample)");
+  } catch {
+    setBillStatus("The sample bill image could not be loaded here. Download it from the link and upload it instead.");
+  }
+});
+
+
+/* ---------- uploaded meter video pulse ---------- */
+
+const pulseVid = { roi: null, url: null };
+
+$("pulseVideoFile").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (pulseVid.url) URL.revokeObjectURL(pulseVid.url);
+  pulseVid.url = URL.createObjectURL(file);
+  pulseVid.roi = null;
+  const video = $("pulseVideo");
+  video.src = pulseVid.url;
+  $("pulseVideoWrap").hidden = false;
+  $("pulseVideoMarker").hidden = true;
+  $("analyseVideo").disabled = true;
+  $("pulseVideoReadout").innerHTML =
+    `Loaded <strong>${escapeHtml(file.name)}</strong>. Pause on a clear frame and ` +
+    `<strong>tap the blinking LED</strong> in the video, then press Analyse.`;
+});
+
+$("pulseVideo").addEventListener("click", (e) => {
+  const video = $("pulseVideo");
+  if (!video.videoWidth) return;
+  const rect = video.getBoundingClientRect();
+  // object-fit: contain letterboxes the picture; map the tap into picture
+  // coordinates, ignoring taps on the black bars.
+  const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
+  const dw = video.videoWidth * scale, dh = video.videoHeight * scale;
+  const ox = (rect.width - dw) / 2, oy = (rect.height - dh) / 2;
+  const x = (e.clientX - rect.left - ox) / dw;
+  const y = (e.clientY - rect.top - oy) / dh;
+  if (x < 0 || x > 1 || y < 0 || y > 1) {
+    $("pulseVideoReadout").textContent = "That tap was on the black bar, not the picture. Tap the LED itself.";
+    return;
+  }
+  pulseVid.roi = { x, y };
+  const marker = $("pulseVideoMarker");
+  marker.hidden = false;
+  marker.style.left = `${((ox + x * dw) / rect.width) * 100}%`;
+  marker.style.top = `${((oy + y * dh) / rect.height) * 100}%`;
+  $("analyseVideo").disabled = false;
+  $("pulseVideoReadout").innerHTML =
+    "LED marked. Press <strong>Analyse LED blinks</strong> — Nabz steps through the video and times every blink.";
+});
+
+function seekVideo(video, t) {
+  return new Promise((resolve) => {
+    const done = () => { video.removeEventListener("seeked", done); resolve(); };
+    video.addEventListener("seeked", done);
+    video.currentTime = t;
+    setTimeout(done, 2000); // never hang on a stubborn codec
+  });
+}
+
+$("analyseVideo").addEventListener("click", async () => {
+  const video = $("pulseVideo");
+  if (!pulseVid.roi || !video.videoWidth) return;
+  const btn = $("analyseVideo");
+  btn.disabled = true;
+  video.pause();
+  const duration = Math.min(video.duration || 0, 60);
+  const step = 1 / 15; // sample 15 frames per second of video
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = Math.max(2, Math.round(320 * video.videoHeight / video.videoWidth));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const cx = Math.floor(pulseVid.roi.x * canvas.width);
+  const cy = Math.floor(pulseVid.roi.y * canvas.height);
+  const r = 5;
+  const samples = [];
+  try {
+    for (let t = 0; t <= duration; t += step) {
+      await seekVideo(video, t);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const img = ctx.getImageData(
+        Math.max(0, cx - r), Math.max(0, cy - r), r * 2, r * 2).data;
+      let sum = 0, n = 0;
+      for (let i = 0; i < img.length; i += 4) {
+        // Impulse LEDs are usually red: weight the red channel so a red
+        // blink stands out against a grey meter face.
+        sum += 0.65 * img[i] + 0.35 * (0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2]);
+        n++;
+      }
+      samples.push({ t: t * 1000, brightness: sum / n });
+      if (samples.length % 30 === 0) {
+        $("pulseVideoReadout").textContent =
+          `Analysing… ${Math.round((t / duration) * 100)}% of the clip scanned.`;
+      }
+    }
+  } catch (err) {
+    $("pulseVideoReadout").textContent =
+      "This browser could not read frames from that video file. Try an MP4 recording, or use the live camera above.";
+    btn.disabled = false;
+    return;
+  }
+  const { blinks, contrast } = detectBlinks(samples);
+  const est = estimateWatts(blinks, state.impPerKwh, { contrast });
+  if (est.watts === null) {
+    $("pulseVideoReadout").innerHTML =
+      `Found <strong>${blinks.length} blink${blinks.length === 1 ? "" : "s"}</strong> in ` +
+      `${duration.toFixed(0)}s (contrast ${Math.round(contrast)}). That is not enough to time the load. ` +
+      `Check the marker sits exactly on the LED, use a longer clip, and film closer so the blink is bright. ` +
+      `At low load blinks are seconds apart — that part is normal.`;
+  } else {
+    $("pulseVideoReadout").innerHTML =
+      `<strong>Load in this video: ~${est.watts.toLocaleString("en-IN")}W</strong> · ` +
+      `${est.blinkCount} blinks · blink every ${est.medianIntervalSec}s · ` +
+      `contrast ${Math.round(contrast)} · confidence <strong>${est.confidence}</strong> ` +
+      `(at ${state.impPerKwh} imp/kWh). Film again with the geyser or heater ` +
+      `switched on/off and the difference is that appliance's real watts.`;
+    $("pulseVerdict").textContent = pulseVerdict(est, null);
+  }
+  btn.disabled = false;
+});
+
+render();
+
+
+</script>
 </body>
 </html>

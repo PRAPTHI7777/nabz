@@ -187,6 +187,7 @@ function render() {
   });
   const drift = meterDrift(state.readings, burn);
 
+  lastCalc = { bill, culprits, fc, actions, inference, burn, isGruha };
   renderSignalStrip(fc, culprits);
   renderBill(bill, slabErr);
   renderInference(inference);
@@ -204,6 +205,7 @@ function setVal(id, v) { const el = $(id); if (document.activeElement !== el) el
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 function renderSignalStrip(fc, culprits) {
+  if (!$("signalStrip")) return;
   const top = culprits.rows[0];
   const sig = fc.signal;
   const isGruha = fc.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
@@ -428,8 +430,8 @@ function renderForecast(fc, slabErr) {
   drawChart(fc);
 }
 
-function drawChart(fc) {
-  const svg = $("forecastChart");
+function drawChart(fc, svgId = "forecastChart") {
+  const svg = $(svgId); if (!svg) return;
   const totalDays = Math.max(1, state.forecast.daysElapsed + state.forecast.daysRemaining);
   const isGruha = fc.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
   const threshold = isGruha ? fc.dangerThreshold : (fc.crossing.threshold ?? fc.projectedUnits);
@@ -746,6 +748,9 @@ function loadTesseract() {
 
 function setBillStatus(text, progressPct = null) {
   $("billOcrStatus").textContent = text;
+  if ($("guidedStatus")) $("guidedStatus").textContent = text;
+  if ($("guidedProgressBar")) $("guidedProgressBar").style.width =
+    `${Math.round((progressPct ?? 1) * 100)}%`;
   const bar = $("billProgress");
   if (progressPct === null) { bar.hidden = true; return; }
   bar.hidden = false;
@@ -787,6 +792,10 @@ async function handleBillFile(file, displayName) {
   $("billFileName").textContent = displayName || file.name || "Bill photo";
   $("billPreview").hidden = false;
   $("billExtracted").hidden = true;
+  if ($("guidedPreview")) { $("guidedPreview").src = billOcr.objectUrl; $("guidedPreview").hidden = false; }
+  if ($("guidedConfirm")) $("guidedConfirm").innerHTML = "";
+  if ($("gApplyBtn")) $("gApplyBtn").hidden = true;
+  showStep(1);
   setBillStatus("Loading the text reader…", 0.02);
   try {
     const Tesseract = await loadTesseract();
@@ -807,6 +816,15 @@ async function handleBillFile(file, displayName) {
       ? "Text read. Check the values below, correct anything wrong, then apply."
       : "No bill values could be identified in this photo. Try a straighter, brighter photo — or type the values below.");
     renderExtracted(fields);
+    if (!Object.keys(fields).length && $("guidedConfirm")) {
+      $("guidedConfirm").innerHTML = `<div class="g-manual"><label class="field">Units on your bill
+        <input id="gFallbackUnits" type="number" min="1" placeholder="e.g. 140"></label>
+        <button type="button" class="btn primary" id="gFallbackBtn">Explain this</button></div>`;
+      $("gFallbackBtn").addEventListener("click", () => {
+        const v = Number($("gFallbackUnits").value);
+        if (v > 0) { state.bill.units = v; syncForecastFromBill("your bill"); render(); showReport(); }
+      });
+    }
   } catch (err) {
     setBillStatus("Text reading failed here (the OCR library needs a network connection the first time). " +
       "Your photo was not uploaded anywhere. Type the bill values below instead — everything else works the same.");
@@ -828,6 +846,17 @@ function renderExtracted(fields) {
       <span class="src">Read from: ${escapeHtml(f.source)}</span>
     </div>`;
   }).join("");
+  if ($("guidedConfirm")) {
+    $("guidedConfirm").innerHTML =
+      `<p class="g-explain">Here is what Nabz found. Fix anything that looks wrong, then continue.</p>` +
+      rows.map(([key, label]) => {
+        const f = fields[key];
+        const isText = key === "billingPeriod" || key === "readingDate";
+        return `<div class="extracted-row"><label><strong>${label}</strong><span class="conf ${f.confidence}">${f.confidence}</span></label>
+          <input data-guided-field="${key}" ${isText ? "" : 'type="number" min="0" step="0.01"'} value="${escapeHtml(f.value)}"></div>`;
+      }).join("");
+    if ($("gApplyBtn")) $("gApplyBtn").hidden = false;
+  }
   const anyLow = rows.some(([key]) => fields[key].confidence === "low");
   $("billExtractedNote").textContent =
     (anyLow ? "Some values are low confidence — check and edit them, then Apply anyway; nothing is hidden. " : "") +
@@ -863,7 +892,7 @@ $("billApplyBtn").addEventListener("click", () => {
   setBillStatus(`Applied — forecast, graph and suggestions updated from this bill: ` +
     `${derived.billUnits} units in ${derived.cycleDays} days = ${derived.burnPerDay} units/day. ` +
     `Scroll to section 03 to see the new projection. Edit any value below if the photo was misread.`);
-  document.querySelector("#forecast")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  showReport();
 });
 $("billDiscardBtn").addEventListener("click", () => {
   billOcr.fields = null;
@@ -1032,9 +1061,153 @@ $("analyseVideo").addEventListener("click", async () => {
       `(at ${state.impPerKwh} imp/kWh). Film again with the geyser or heater ` +
       `switched on/off and the difference is that appliance's real watts.`;
     $("pulseVerdict").textContent = pulseVerdict(est, null);
+    guidedMeterConclusion(est);
   }
   btn.disabled = false;
 });
+
+
+/* ---------- guided presentation flow (primary UI) ---------- */
+let lastCalc = null;
+let gCardIndex = 0;
+function showStep(n) {
+  document.querySelectorAll("[data-gstep]").forEach((el) =>
+    el.hidden = Number(el.dataset.gstep) !== n);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+function showReport() { gCardIndex = 0; renderGuidedCard(); showStep(2); }
+function gBar(pct) {
+  return `<div class="bar"><div style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>`;
+}
+function guidedCards() {
+  if (!lastCalc) return [];
+  const { bill, culprits, fc, actions, burn, isGruha } = lastCalc;
+  const units = state.bill.units, cycle = state.forecast.daysElapsed + state.forecast.daysRemaining;
+  const perDay = units / Math.max(1, cycle);
+  const payable = isGruha ? bill.payableRounded : Math.round(bill.total);
+  const entitlement = isGruha ? state.gruha.entitlementUnits : 0;
+  const chargeable = isGruha ? bill.chargeableUnits : units;
+  const entLeft = Math.max(0, entitlement - units);
+  const top = culprits.rows[0];
+  const c = fc.crossing;
+  const crossingLine = c.status === "already-crossed"
+    ? `You have already crossed the ${isGruha ? "subsidy entitlement" : "costly slab"} line (${c.threshold} units), so extra units now cost about ₹${fc.topRate} each.`
+    : c.status === "crosses-this-cycle"
+      ? `At this rate you cross the ${isGruha ? "subsidy entitlement" : "costly slab"} line (${c.threshold} units) around ${c.date}.`
+      : `You stay inside the ${isGruha ? "subsidy entitlement" : "cheaper slab"} this cycle if usage stays like this.`;
+  const moneyRows = bill.breakdown.map((b) => {
+    const label = isGruha ? b.label : `${b.from}–${b.to === null ? "above" : b.to} units at ₹${b.rate}`;
+    const pct = bill.grossSubtotal ? Math.abs(b.amount) / bill.grossSubtotal * 100
+      : Math.abs(b.amount) / Math.max(1, bill.total) * 100;
+    return `<div class="g-row"><span>${escapeHtml(label)}${b.units != null ? ` <span class="note">(${b.units} units)</span>` : ""}</span><strong>${b.amount < 0 ? "−" : ""}${inr(Math.abs(b.amount))}</strong>${gBar(pct)}</div>`;
+  }).join("");
+  return [
+    { title: "Your bill, in plain words",
+      headline: `You used ${units} units last month and paid ${inr(payable)}.`,
+      big: `${perDay.toFixed(1)} <small>units a day · about ${inr(payable / Math.max(1, cycle))} a day</small>`,
+      body: isGruha
+        ? `Of your ${units} units, ${Math.min(units, entitlement)} were inside your subsidy entitlement${entLeft ? ` (${entLeft} entitlement units were left unused)` : ""} and ${chargeable} units were charged at the full rate. That split is why the bill is ${inr(payable)} and not higher.`
+        : `That is an average of ₹${bill.effectiveRate} for every unit, including fixed charges.` },
+    { title: "Where the money went",
+      headline: isGruha ? `The bill was ${inr(bill.grossSubtotal)} before subsidy. The subsidy took off ${inr(bill.subsidy)}.` : `Here is every part of your ${inr(bill.total)} bill.`,
+      big: `${inr(payable)} <small>you paid</small>`,
+      body: `Each line below is one part of the bill. Longer bar, bigger part.`,
+      extra: `<div class="g-rows">${moneyRows}</div>` },
+    { title: "Who likely used it",
+      headline: top ? `${escapeHtml(top.name)} probably used the most — about ${top.sharePct}% of your bill.` : "Here is the likely split.",
+      big: top ? `${top.kwh} <small>of your ${units} units</small>` : "",
+      body: `Your bill only shows the total, so this split is an estimate from appliance sizes and typical use. It tells you where to look first, not an exact reading.`,
+      extra: `<div class="g-rows">${culprits.rows.slice(0, 5).map((r) =>
+        `<div class="g-row"><span><strong>${escapeHtml(r.name)}</strong> <span class="note">${r.hoursPerDay ? `~${r.hoursPerDay} hrs/day` : ""}</span></span><strong>${r.kwh} units · ${r.sharePct}%</strong>${gBar(r.sharePct)}</div>`).join("")}</div>` },
+    { title: "Next month, if nothing changes",
+      headline: `At the same rate, next month ends near ${fc.projectedUnits} units and about ${inr(fc.projectedBill.total)}.`,
+      big: `${fc.burnPerDay} <small>units a day right now</small>`,
+      body: `${crossingLine} To stay at or below ${fc.targetUnits} units, keep usage under about ${fc.dailyBudget} units a day.`,
+      extra: `<svg id="guidedChart" viewBox="0 0 620 220" role="img" aria-label="Forecast graph" style="width:100%;height:auto;margin-top:10px"></svg>` },
+    { title: "What to do about it",
+      headline: actions[0] ? `Start here: ${escapeHtml(actions[0].action.toLowerCase())}.` : "Small cuts to the biggest users save the most.",
+      big: actions[0] ? `~${inr(actions[0].rupeesSaved)} <small>saved this cycle</small>` : "",
+      body: `These are ranked by money saved, using your actual bill and the rate your extra units cost.`,
+      extra: `<div class="g-rows">${actions.slice(0, 3).map((x) =>
+        `<div class="g-row"><span>${escapeHtml(x.action)}</span><strong>~${inr(x.rupeesSaved)}</strong></div>`).join("")}</div>
+        <p class="g-explain">That is everything your bill can tell us. Next, Nabz can check your meter live.</p>` },
+  ];
+}
+function renderGuidedCard() {
+  const cards = guidedCards();
+  if (!cards.length) return;
+  gCardIndex = Math.max(0, Math.min(cards.length - 1, gCardIndex));
+  const card = cards[gCardIndex];
+  $("gDots").innerHTML = cards.map((_, i) =>
+    `<button type="button" class="g-dot${i === gCardIndex ? " on" : ""}" data-gdot="${i}" aria-label="Report card ${i + 1}"></button>`).join("");
+  document.querySelectorAll("[data-gdot]").forEach((d) =>
+    d.addEventListener("click", () => { gCardIndex = Number(d.dataset.gdot); renderGuidedCard(); }));
+  $("gCard").innerHTML = `
+    <p class="g-kicker">${escapeHtml(card.title)} · ${gCardIndex + 1} of ${cards.length}</p>
+    <h2 class="g-headline">${card.headline}</h2>
+    ${card.big ? `<div class="g-bignum">${card.big}</div>` : ""}
+    <p class="g-explain">${card.body}</p>${card.extra || ""}`;
+  if ($("guidedChart") && lastCalc) drawChart(lastCalc.fc, "guidedChart");
+  $("gPrev").textContent = gCardIndex === 0 ? "Start over" : "Back";
+  $("gNext").textContent = gCardIndex === cards.length - 1 ? "Prove it live →" : "Next";
+}
+$("gNext").addEventListener("click", () => {
+  if (gCardIndex >= guidedCards().length - 1) showStep(3);
+  else { gCardIndex++; renderGuidedCard(); }
+});
+$("gPrev").addEventListener("click", () => {
+  if (gCardIndex === 0) showStep(0);
+  else { gCardIndex--; renderGuidedCard(); }
+});
+$("gUploadBtn").addEventListener("click", () => $("billFile").click());
+$("gExampleBtn").addEventListener("click", () => {
+  state = structuredClone(SAMPLE);
+  syncForecastFromBill("the example bill");
+  render(); showReport();
+});
+$("gManualBtn").addEventListener("click", () => {
+  const v = Number($("gManualUnits").value);
+  if (!(v > 0)) { $("gManualUnits").focus(); return; }
+  state.bill.units = v; state.bill.printed = 0;
+  syncForecastFromBill("your bill");
+  render(); showReport();
+});
+$("gBackToStart").addEventListener("click", () => showStep(0));
+$("gApplyBtn").addEventListener("click", () => {
+  document.querySelectorAll("[data-guided-field]").forEach((inp) => {
+    const target = document.querySelector(`[data-ocr-field="${inp.dataset.guidedField}"]`);
+    if (target) target.value = inp.value;
+  });
+  $("billApplyBtn").click();
+});
+$("gSkipMeter").addEventListener("click", () => showStep(2));
+$("gBackReport").addEventListener("click", () => showStep(2));
+$("gRestart").addEventListener("click", () => showStep(0));
+$("gCameraBtn").addEventListener("click", () => {
+  $("advancedDetails").hidden = false;
+  $("advancedToggle").setAttribute("aria-expanded", "true");
+  document.querySelector("#detection")?.scrollIntoView({ behavior: "smooth" });
+});
+$("advancedToggle").addEventListener("click", () => {
+  const box = $("advancedDetails");
+  box.hidden = !box.hidden;
+  $("advancedToggle").setAttribute("aria-expanded", String(!box.hidden));
+  $("advancedToggle").textContent = box.hidden ? "Advanced details" : "Hide advanced details";
+});
+function guidedMeterConclusion(est) {
+  const avgWatts = lastCalc ? Math.round(lastCalc.burn * 1000 / 24) : null;
+  const rows = lastCalc?.culprits.rows || [];
+  const nearest = rows.length ? rows[0] : null;
+  const perHour = est.watts / 1000;
+  $("gConclusion").innerHTML = `
+    <h2 class="g-headline">Your home was using about ${est.watts.toLocaleString("en-IN")} watts in that video.</h2>
+    <div class="g-bignum">${est.watts.toLocaleString("en-IN")} <small>watts · ${est.blinkCount} blinks, one every ${est.medianIntervalSec}s</small></div>
+    <p class="g-explain">That means one hour at this rate uses about ${perHour.toFixed(2)} units.
+    ${avgWatts ? `Your bill works out to an average of about ${avgWatts} watts running all day, so this moment was ${est.watts > avgWatts * 1.5 ? "well above your usual level — something big was on" : est.watts < avgWatts * 0.6 ? "below your usual level — a quiet moment" : "close to your usual level"}.` : ""}
+    ${nearest ? `From your bill, the biggest likely user is ${escapeHtml(nearest.name)} (${nearest.sharePct}%). Film once with it on and once with it off — the difference is its real watts.` : ""}
+    Confidence: ${est.confidence}.</p>`;
+  showStep(4);
+}
 
 syncForecastFromBill("your bill"); // never trust stale saved forecast
 render();

@@ -60,3 +60,22 @@ test("app wiring: OCR apply and bill edits sync forecast from bill", () => {
   assert.match(html, /id="forecastSource"/);
   assert.match(html, /Forecast updated from your bill/);
 });
+
+test("guided presentation flow is primary, dashboard collapsed", () => {
+  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  for (const marker of ["Upload bill photo", "Use my example bill (140 units",
+    'data-gstep="0"', 'data-gstep="1"', 'data-gstep="2"', 'data-gstep="3"',
+    "Prove it live", "Advanced details", 'id="advancedDetails" hidden']) {
+    assert.ok(html.includes(marker), `index missing ${marker}`);
+  }
+  for (const src of [app, html]) {
+    assert.match(src, /function guidedCards\(\)/);
+    assert.match(src, /function showReport\(\)/);
+    assert.match(src, /guidedMeterConclusion\(est\)/);
+    assert.match(src, /Your bill, in plain words/);
+    assert.match(src, /Who likely used it/);
+    assert.match(src, /Next month, if nothing changes/);
+  }
+  assert.ok(!/postmortem/i.test(html));
+});

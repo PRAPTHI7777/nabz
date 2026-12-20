@@ -5,13 +5,15 @@ import { explain, pulseVerdict } from "./js/agent.js";
 import { parseBillText, BILL_FIELD_LABELS } from "./js/bill-ocr.js";
 import { APPLIANCE_PRIORS, KARNATAKA_INFERENCE_DEFAULTS, buildInferenceAppliances, inferApplianceSplit } from "./js/inference.js";
 
-const STORAGE_KEY = "nabz-state-v2"; // bumped: drops stale sample defaults
+const STORAGE_KEY = "nabz-state-v3"; // v3: subsidy only when on the bill // bumped: drops stale sample defaults
 const $ = (id) => document.getElementById(id);
 const inr = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
 
 const SAMPLE = {
   bill: { units: 140, fixed: 450, other: -2.48, printed: 574 },
   tariffPreset: "karnataka-lt1-gruha-jyothi",
+  hasSubsidy: true, // example bill only: its printed subsidy is 54 units
+  subsidySource: "example bill",
   gruha: { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 },
   slabs: structuredClone(DEFAULT_SLABS),
   appliances: [
@@ -67,13 +69,19 @@ function load() {
   return structuredClone(SAMPLE);
 }
 function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+const hasSubsidy = () => state.hasSubsidy === true && state.gruha.entitlementUnits > 0;
+function clearSubsidy() { // uploaded/manual bill: never assume a subsidy
+  state.hasSubsidy = false; state.subsidySource = null;
+  state.tariffPreset = "generic-slabs";
+  state.gruha = { sanctionedKw: 0, entitlementUnits: 0, otherAdjustment: 0, dangerThresholdUnits: 200 };
+}
 /* Forecast is DERIVED FROM THE BILL, never static: bill units over the
    cycle = daily burn; units-so-far is that burn pro-rated. Called on OCR
    apply and on any manual bill edit. */
 function syncForecastFromBill(source = "your bill") {
   const d = deriveForecastFromBill({
     billUnits: state.bill.units,
-    entitlementUnits: state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id ? state.gruha.entitlementUnits : 0,
+    entitlementUnits: hasSubsidy() ? state.gruha.entitlementUnits : 0,
     daysElapsed: state.forecast.daysElapsed || 10,
     daysRemaining: state.forecast.daysRemaining || 20,
   });
@@ -116,12 +124,12 @@ function render() {
   if (document.activeElement !== $("tariffPreset")) $("tariffPreset").value = state.tariffPreset;
   setVal("gruhaSanctionedKw", state.gruha.sanctionedKw);
   setVal("gruhaEntitlementUnits", state.gruha.entitlementUnits);
-  const isGruha = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  const isGruha = hasSubsidy();
   $("gruhaFields").hidden = !isGruha;
   $("gruhaNote").hidden = !isGruha;
   $("tariffPresetNote").textContent = isGruha
-    ? "Anonymised real-bill model loaded. Personal identifiers are not stored or shown."
-    : "Generic editable slabs. Select the Karnataka preset to load anonymised real-bill values: 140 units, 54 entitlement units, ₹574 net payable.";
+    ? `Subsidy from your ${state.subsidySource || "bill"}: ${state.gruha.entitlementUnits} units. Personal identifiers are not stored or shown.`
+    : "Generic editable slabs. No subsidy is assumed — it is only used if your bill shows one.";
 
   const slabErr = isGruha ? null : validateSlabs(state.slabs);
   const bill = isGruha
@@ -174,10 +182,10 @@ function render() {
     fixedCharges: state.bill.fixed,
     otherCharges: state.bill.other,
     targetUnits: state.forecast.targetUnits,
-    tariffPreset: state.tariffPreset,
+    tariffPreset: hasSubsidy() ? state.tariffPreset : "generic-slabs",
     gruhaJyothi: { ...state.gruha, otherAdjustment: 0 },
   });
-  const rate = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id
+  const rate = hasSubsidy()
     ? fc.topRate
     : fc.crossing.status === "safe-this-cycle" ? fc.marginalRateNow : fc.topRate;
   const actions = rankedActionsFromCulprits(culprits.rows, {
@@ -224,7 +232,7 @@ function renderSignalStrip(fc, culprits) {
 function renderBill(bill, slabErr) {
   const printed = Number(state.bill.printed) || 0;
   const diff = printed - bill.total;
-  const isGruha = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  const isGruha = hasSubsidy();
   $("breakdownHeading").textContent = isGruha ? "Bill breakdown — where the money went" : "Slab breakdown — where the money went";
   $("breakdownCol1").textContent = isGruha ? "Component" : "Slab (units)";
   $("billSummary").innerHTML = slabErr
@@ -503,7 +511,7 @@ bindNumber("fcDaysElapsed", (v) => (state.forecast.daysElapsed = v));
 bindNumber("fcDaysRemaining", (v) => (state.forecast.daysRemaining = v));
 bindNumber("fcTarget", (v) => (state.forecast.targetUnits = v));
 bindNumber("gruhaSanctionedKw", (v) => (state.gruha.sanctionedKw = v));
-bindNumber("gruhaEntitlementUnits", (v) => { state.gruha.entitlementUnits = v; syncForecastFromBill("your edited bill"); });
+bindNumber("gruhaEntitlementUnits", (v) => { state.gruha.entitlementUnits = v; state.hasSubsidy = v > 0; state.subsidySource = v > 0 ? "confirmed subsidy" : null; if (v > 0) state.tariffPreset = KARNATAKA_LT1_GRUHA_JYOTHI.id; syncForecastFromBill("your edited bill"); });
 bindNumber("inferenceDays", (v) => (state.inference.days = Math.min(62, Math.max(1, v || 30))));
 $("inferenceToggle").addEventListener("change", (e) => {
   state.inference.enabled = e.target.checked;
@@ -511,20 +519,13 @@ $("inferenceToggle").addEventListener("change", (e) => {
 });
 $("tariffPreset").addEventListener("change", (e) => {
   state.tariffPreset = e.target.value;
-  if (state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id) {
-    // Anonymised real-bill pilot values; no identifiers.
-    state.bill = { units: 140, fixed: 450, other: -2.48, printed: 574 };
-    state.gruha = { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 };
-    syncForecastFromBill("the real-bill example");
-    // Real-bill split estimate: geyser at measured pulse watts, not label.
-    state.inference = {
-      enabled: true,
-      days: KARNATAKA_INFERENCE_DEFAULTS.days,
-      selectedIds: [...KARNATAKA_INFERENCE_DEFAULTS.selectedIds],
-      wattsOverrides: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsOverrides },
-      wattsSource: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsSource },
-    };
+  if (state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id && !hasSubsidy()) {
+    // Selecting a preset never invents a subsidy: entitlement stays 0
+    // until the user enters subsidy units printed on their bill.
+    state.gruha.entitlementUnits = 0;
   }
+  if (state.tariffPreset !== KARNATAKA_LT1_GRUHA_JYOTHI.id) clearSubsidy();
+  syncForecastFromBill("your bill");
   render();
 });
 
@@ -822,7 +823,7 @@ async function handleBillFile(file, displayName) {
         <button type="button" class="btn primary" id="gFallbackBtn">Explain this</button></div>`;
       $("gFallbackBtn").addEventListener("click", () => {
         const v = Number($("gFallbackUnits").value);
-        if (v > 0) { state.bill.units = v; syncForecastFromBill("your bill"); render(); showReport(); }
+        if (v > 0) { clearSubsidy(); state.bill.units = v; state.bill.fixed = 0; state.bill.other = 0; state.bill.printed = 0; syncForecastFromBill("your bill"); render(); showReport(); }
       });
     }
   } catch (err) {
@@ -855,6 +856,12 @@ function renderExtracted(fields) {
         return `<div class="extracted-row"><label><strong>${label}</strong><span class="conf ${f.confidence}">${f.confidence}</span></label>
           <input data-guided-field="${key}" ${isText ? "" : 'type="number" min="0" step="0.01"'} value="${escapeHtml(f.value)}"></div>`;
       }).join("");
+    const subsidyDetected = fields.entitlementUnits || fields.subsidyUnits || fields.subsidyAmount;
+    if (!subsidyDetected) {
+      $("guidedConfirm").innerHTML += `<div class="extracted-row"><label><strong>Subsidy units (only if printed on your bill)</strong></label>
+        <input data-guided-field="subsidyUnits" type="number" min="0" step="1" placeholder="Leave blank if none"></div>
+        <p class="note">No subsidy was found on this bill, so none will be used.</p>`;
+    }
     if ($("gApplyBtn")) $("gApplyBtn").hidden = false;
   }
   const anyLow = rows.some(([key]) => fields[key].confidence === "low");
@@ -862,12 +869,13 @@ function renderExtracted(fields) {
     (anyLow ? "Some values are low confidence — check and edit them, then Apply anyway; nothing is hidden. " : "") +
     "Nothing has been applied yet. Press Apply and EVERYTHING recalculates from this bill: " +
     "breakdown, appliance split, month-end forecast, graph, daily budget and suggestions. " +
-    "If entitlement or subsidy units are present, the Karnataka LT-1 + Gruha Jyothi preset is selected.";
+    "A subsidy is used only if it is printed on this bill or you add it above.";
 }
 
 $("billApplyBtn").addEventListener("click", () => {
   const get = (key) => {
-    const el = document.querySelector(`[data-ocr-field="${key}"]`);
+    const el = document.querySelector(`[data-ocr-field="${key}"]`) ||
+      document.querySelector(`[data-guided-field="${key}"]`);
     return el && el.value !== "" ? Number(el.value) : null;
   };
   let units = get("units");
@@ -875,17 +883,24 @@ $("billApplyBtn").addEventListener("click", () => {
   if (units === null && prevR !== null && currR !== null && currR > prevR) units = currR - prevR;
   const fixed = get("fixedCharges"),
         other = get("otherCharges"), payable = get("amountPayable"),
-        entitlement = get("entitlementUnits"), subsidy = get("subsidyUnits");
+        entitlement = get("entitlementUnits"), subsidy = get("subsidyUnits"),
+        subsidyAmount = get("subsidyAmount"), chargeable = get("chargeableUnits");
   if (units !== null) state.bill.units = units;
   if (fixed !== null) state.bill.fixed = fixed;
   if (other !== null) state.bill.other = other;
   if (payable !== null) state.bill.printed = payable;
-  if (entitlement !== null || subsidy !== null) {
+  const subsidyUnits = entitlement ?? subsidy ??
+    (subsidyAmount !== null && chargeable !== null && units !== null && units > chargeable
+      ? units - chargeable : null);
+  if (subsidyUnits !== null && subsidyUnits > 0) {
+    state.hasSubsidy = true; state.subsidySource = "uploaded bill";
     state.tariffPreset = KARNATAKA_LT1_GRUHA_JYOTHI.id;
-    state.gruha.entitlementUnits = entitlement ?? subsidy;
+    state.gruha.entitlementUnits = subsidyUnits;
     if (fixed !== null && fixed > 0) state.gruha.sanctionedKw = Math.round((fixed / 150) * 10) / 10;
     state.gruha.otherAdjustment = other ?? 0;
     state.inference.enabled = true;
+  } else {
+    clearSubsidy(); // no subsidy on this bill -> none anywhere
   }
   const derived = syncForecastFromBill("your uploaded bill");
   render();
@@ -1106,7 +1121,7 @@ function guidedCards() {
       headline: `You used ${units} units last month and paid ${inr(payable)}.`,
       big: `${perDay.toFixed(1)} <small>units a day · about ${inr(payable / Math.max(1, cycle))} a day</small>`,
       body: isGruha
-        ? `Of your ${units} units, ${Math.min(units, entitlement)} were inside your subsidy entitlement${entLeft ? ` (${entLeft} entitlement units were left unused)` : ""} and ${chargeable} units were charged at the full rate. That split is why the bill is ${inr(payable)} and not higher.`
+        ? `Of your ${units} units, ${Math.min(units, entitlement)} were inside the subsidy entitlement on your bill${entLeft ? ` (${entLeft} entitlement units were left unused)` : ""} and ${chargeable} units were charged at the full rate. That split is why the bill is ${inr(payable)} and not higher.`
         : `That is an average of ₹${bill.effectiveRate} for every unit, including fixed charges.` },
     { title: "Where the money went",
       headline: isGruha ? `The bill was ${inr(bill.grossSubtotal)} before subsidy. The subsidy took off ${inr(bill.subsidy)}.` : `Here is every part of your ${inr(bill.total)} bill.`,
@@ -1168,7 +1183,7 @@ $("gExampleBtn").addEventListener("click", () => {
 $("gManualBtn").addEventListener("click", () => {
   const v = Number($("gManualUnits").value);
   if (!(v > 0)) { $("gManualUnits").focus(); return; }
-  state.bill.units = v; state.bill.printed = 0;
+  clearSubsidy(); state.bill.units = v; state.bill.fixed = 0; state.bill.other = 0; state.bill.printed = 0;
   syncForecastFromBill("your bill");
   render(); showReport();
 });

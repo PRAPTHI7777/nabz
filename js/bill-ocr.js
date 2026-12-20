@@ -139,6 +139,11 @@ export function parseBillText(text) {
   fields.subsidyUnits = findField(lines, [
     { re: /subsidy units/, confidence: "high" },
   ], { max: 100000 });
+  fields.subsidyAmount = findField(lines, [
+    { re: /gruha jyothi subsidy/, confidence: "high" },
+    { re: /(total )?subsidy (amount|rs)/, confidence: "high" },
+    { re: /^subsidy\b/, confidence: "medium" },
+  ], { exclude: /(subsidy units|subsidy breakdown|fixed charges subsidy|energy subsidy|fppca subsidy|surcharge subsidy|tax subsidy)/ });
   fields.chargeableUnits = findField(lines, [
     { re: /chargeable units/, confidence: "high" },
   ], { max: 100000 });
@@ -212,7 +217,7 @@ export function parseBillText(text) {
   // --- other charges: explicit line wins; otherwise duty/tax lines;
   // otherwise derive payable - energy - fixed so the bill breakdown's
   // "other" bucket still reconciles with the printed total.
-  if ((fields.subsidyUnits || fields.entitlementUnits) && othersAdjustment) {
+  if ((fields.subsidyUnits || fields.entitlementUnits || fields.subsidyAmount) && othersAdjustment) {
     // Subsidy bills reconcile as gross - subsidy + Others adjustment.
     // Summing duty/tax lines here would double-count subsidised charges.
     fields.otherCharges = { ...othersAdjustment, confidence: "high" };
@@ -254,8 +259,9 @@ export const BILL_FIELD_LABELS = [
   ["previousReading", "Previous meter reading"],
   ["currentReading", "Current meter reading"],
   ["readingDate", "Reading date"],
-  ["entitlementUnits", "Entitlement units"],
-  ["subsidyUnits", "Subsidy units"],
+  ["entitlementUnits", "Entitlement units (from your bill)"],
+  ["subsidyUnits", "Subsidy units (from your bill)"],
+  ["subsidyAmount", "Subsidy amount (from your bill)"],
   ["chargeableUnits", "Chargeable units"],
   ["billingPeriod", "Billing period"],
 ];

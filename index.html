@@ -306,7 +306,7 @@ select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-r
     <h2 class="g-title">Start with your bill.</h2>
     <p class="g-sub">Upload a photo of your electricity bill and Nabz will explain everything it can tell you — what you used, where the money went, who likely used it, and what next month looks like. No forms, no dashboard.</p>
     <button type="button" class="btn primary g-big-btn" id="gUploadBtn">Upload bill photo</button>
-    <button type="button" class="btn g-big-btn" id="gExampleBtn">Use my example bill (140 units · ₹574)</button>
+    <button type="button" class="btn g-big-btn" id="gExampleBtn">Use my example bill (140 units · ₹574, includes its printed subsidy)</button>
     <div class="g-manual">
       <label class="field">Or just type the units on your bill
         <input id="gManualUnits" type="number" min="1" placeholder="e.g. 140"></label>
@@ -468,7 +468,7 @@ select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-r
     <section class="panel" id="bill" aria-labelledby="bill-h">
       <div class="panel-head">
         <h2 id="bill-h"><span class="step">02</span> Your bill, explained</h2>
-        <p class="panel-sub">What last month's bill was made of, and which appliance caused it. The <strong>bill breakdown</strong> below simply splits your bill into its parts: units inside your subsidy entitlement, units charged at the full rate, fixed charges, tax, and the subsidy subtracted at the end. (On a slab tariff it splits the bill by price bands instead — first units cheap, later units costly.)</p>
+        <p class="panel-sub">What last month's bill was made of, and which appliance caused it. The <strong>bill breakdown</strong> below simply splits your bill into its parts by price bands — first units cheap, later units costly — plus fixed charges and tax. A subsidy line appears only if your bill actually shows one.</p>
       </div>
 
       <div class="bill-upload" id="billUpload">
@@ -518,9 +518,9 @@ select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-r
       <label class="field">Tariff model
         <select id="tariffPreset">
           <option value="generic-slabs">Generic slabs (sample / editable)</option>
-          <option value="karnataka-lt1-gruha-jyothi">Karnataka LT-1 + Gruha Jyothi (real bill)</option>
+          <option value="karnataka-lt1-gruha-jyothi">Karnataka LT-1 (subsidy only if on your bill)</option>
         </select>
-        <small id="tariffPresetNote">Generic editable slabs. Select the Karnataka preset to load anonymised real-bill values: 140 units, 54 entitlement units, ₹574 net payable.</small>
+        <small id="tariffPresetNote">Generic editable slabs. No subsidy is assumed — it is only used if your bill shows one.</small>
       </label>
       <div class="form-grid" id="gruhaFields" hidden>
         <label class="field">Sanctioned load (kW) <input id="gruhaSanctionedKw" type="number" min="0" step="0.5"></label>
@@ -578,7 +578,7 @@ select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-r
     <section class="panel" id="forecast" aria-labelledby="forecast-h">
       <div class="panel-head">
         <h2 id="forecast-h"><span class="step">03</span> Month-end forecast</h2>
-        <p class="panel-sub">Plain version: <strong>if you keep using electricity at your current daily rate, how many units and rupees will this month end at?</strong> It also shows when you cross your subsidy entitlement (or the costly slab), and the daily unit budget that keeps you under your target. This forecast is calculated from YOUR bill in section 02 — upload a bill photo or edit billed units and it changes.</p>
+        <p class="panel-sub">Plain version: <strong>if you keep using electricity at your current daily rate, how many units and rupees will this month end at?</strong> It also shows when you cross the costly slab (or a subsidy line, only if your bill has one), and the daily unit budget that keeps you under your target. This forecast is calculated from YOUR bill in section 02 — upload a bill photo or edit billed units and it changes.</p>
       </div>
       <div class="form-grid">
         <label class="field">Units so far this cycle <input id="fcUnitsSoFar" type="number" min="0" step="1"></label>
@@ -1437,6 +1437,11 @@ function parseBillText(text) {
   fields.subsidyUnits = findField(lines, [
     { re: /subsidy units/, confidence: "high" },
   ], { max: 100000 });
+  fields.subsidyAmount = findField(lines, [
+    { re: /gruha jyothi subsidy/, confidence: "high" },
+    { re: /(total )?subsidy (amount|rs)/, confidence: "high" },
+    { re: /^subsidy\b/, confidence: "medium" },
+  ], { exclude: /(subsidy units|subsidy breakdown|fixed charges subsidy|energy subsidy|fppca subsidy|surcharge subsidy|tax subsidy)/ });
   fields.chargeableUnits = findField(lines, [
     { re: /chargeable units/, confidence: "high" },
   ], { max: 100000 });
@@ -1510,7 +1515,7 @@ function parseBillText(text) {
   // --- other charges: explicit line wins; otherwise duty/tax lines;
   // otherwise derive payable - energy - fixed so the bill breakdown's
   // "other" bucket still reconciles with the printed total.
-  if ((fields.subsidyUnits || fields.entitlementUnits) && othersAdjustment) {
+  if ((fields.subsidyUnits || fields.entitlementUnits || fields.subsidyAmount) && othersAdjustment) {
     // Subsidy bills reconcile as gross - subsidy + Others adjustment.
     // Summing duty/tax lines here would double-count subsidised charges.
     fields.otherCharges = { ...othersAdjustment, confidence: "high" };
@@ -1552,8 +1557,9 @@ const BILL_FIELD_LABELS = [
   ["previousReading", "Previous meter reading"],
   ["currentReading", "Current meter reading"],
   ["readingDate", "Reading date"],
-  ["entitlementUnits", "Entitlement units"],
-  ["subsidyUnits", "Subsidy units"],
+  ["entitlementUnits", "Entitlement units (from your bill)"],
+  ["subsidyUnits", "Subsidy units (from your bill)"],
+  ["subsidyAmount", "Subsidy amount (from your bill)"],
   ["chargeableUnits", "Chargeable units"],
   ["billingPeriod", "Billing period"],
 ];
@@ -1793,13 +1799,15 @@ function inferApplianceSplit(input = {}) {
 
 /* ===== app.js (inlined) ===== */
 
-const STORAGE_KEY = "nabz-state-v2"; // bumped: drops stale sample defaults
+const STORAGE_KEY = "nabz-state-v3"; // v3: subsidy only when on the bill // bumped: drops stale sample defaults
 const $ = (id) => document.getElementById(id);
 const inr = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
 
 const SAMPLE = {
   bill: { units: 140, fixed: 450, other: -2.48, printed: 574 },
   tariffPreset: "karnataka-lt1-gruha-jyothi",
+  hasSubsidy: true, // example bill only: its printed subsidy is 54 units
+  subsidySource: "example bill",
   gruha: { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 },
   slabs: structuredClone(DEFAULT_SLABS),
   appliances: [
@@ -1855,13 +1863,19 @@ function load() {
   return structuredClone(SAMPLE);
 }
 function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+const hasSubsidy = () => state.hasSubsidy === true && state.gruha.entitlementUnits > 0;
+function clearSubsidy() { // uploaded/manual bill: never assume a subsidy
+  state.hasSubsidy = false; state.subsidySource = null;
+  state.tariffPreset = "generic-slabs";
+  state.gruha = { sanctionedKw: 0, entitlementUnits: 0, otherAdjustment: 0, dangerThresholdUnits: 200 };
+}
 /* Forecast is DERIVED FROM THE BILL, never static: bill units over the
    cycle = daily burn; units-so-far is that burn pro-rated. Called on OCR
    apply and on any manual bill edit. */
 function syncForecastFromBill(source = "your bill") {
   const d = deriveForecastFromBill({
     billUnits: state.bill.units,
-    entitlementUnits: state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id ? state.gruha.entitlementUnits : 0,
+    entitlementUnits: hasSubsidy() ? state.gruha.entitlementUnits : 0,
     daysElapsed: state.forecast.daysElapsed || 10,
     daysRemaining: state.forecast.daysRemaining || 20,
   });
@@ -1904,12 +1918,12 @@ function render() {
   if (document.activeElement !== $("tariffPreset")) $("tariffPreset").value = state.tariffPreset;
   setVal("gruhaSanctionedKw", state.gruha.sanctionedKw);
   setVal("gruhaEntitlementUnits", state.gruha.entitlementUnits);
-  const isGruha = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  const isGruha = hasSubsidy();
   $("gruhaFields").hidden = !isGruha;
   $("gruhaNote").hidden = !isGruha;
   $("tariffPresetNote").textContent = isGruha
-    ? "Anonymised real-bill model loaded. Personal identifiers are not stored or shown."
-    : "Generic editable slabs. Select the Karnataka preset to load anonymised real-bill values: 140 units, 54 entitlement units, ₹574 net payable.";
+    ? `Subsidy from your ${state.subsidySource || "bill"}: ${state.gruha.entitlementUnits} units. Personal identifiers are not stored or shown.`
+    : "Generic editable slabs. No subsidy is assumed — it is only used if your bill shows one.";
 
   const slabErr = isGruha ? null : validateSlabs(state.slabs);
   const bill = isGruha
@@ -1962,10 +1976,10 @@ function render() {
     fixedCharges: state.bill.fixed,
     otherCharges: state.bill.other,
     targetUnits: state.forecast.targetUnits,
-    tariffPreset: state.tariffPreset,
+    tariffPreset: hasSubsidy() ? state.tariffPreset : "generic-slabs",
     gruhaJyothi: { ...state.gruha, otherAdjustment: 0 },
   });
-  const rate = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id
+  const rate = hasSubsidy()
     ? fc.topRate
     : fc.crossing.status === "safe-this-cycle" ? fc.marginalRateNow : fc.topRate;
   const actions = rankedActionsFromCulprits(culprits.rows, {
@@ -2012,7 +2026,7 @@ function renderSignalStrip(fc, culprits) {
 function renderBill(bill, slabErr) {
   const printed = Number(state.bill.printed) || 0;
   const diff = printed - bill.total;
-  const isGruha = state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
+  const isGruha = hasSubsidy();
   $("breakdownHeading").textContent = isGruha ? "Bill breakdown — where the money went" : "Slab breakdown — where the money went";
   $("breakdownCol1").textContent = isGruha ? "Component" : "Slab (units)";
   $("billSummary").innerHTML = slabErr
@@ -2291,7 +2305,7 @@ bindNumber("fcDaysElapsed", (v) => (state.forecast.daysElapsed = v));
 bindNumber("fcDaysRemaining", (v) => (state.forecast.daysRemaining = v));
 bindNumber("fcTarget", (v) => (state.forecast.targetUnits = v));
 bindNumber("gruhaSanctionedKw", (v) => (state.gruha.sanctionedKw = v));
-bindNumber("gruhaEntitlementUnits", (v) => { state.gruha.entitlementUnits = v; syncForecastFromBill("your edited bill"); });
+bindNumber("gruhaEntitlementUnits", (v) => { state.gruha.entitlementUnits = v; state.hasSubsidy = v > 0; state.subsidySource = v > 0 ? "confirmed subsidy" : null; if (v > 0) state.tariffPreset = KARNATAKA_LT1_GRUHA_JYOTHI.id; syncForecastFromBill("your edited bill"); });
 bindNumber("inferenceDays", (v) => (state.inference.days = Math.min(62, Math.max(1, v || 30))));
 $("inferenceToggle").addEventListener("change", (e) => {
   state.inference.enabled = e.target.checked;
@@ -2299,20 +2313,13 @@ $("inferenceToggle").addEventListener("change", (e) => {
 });
 $("tariffPreset").addEventListener("change", (e) => {
   state.tariffPreset = e.target.value;
-  if (state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id) {
-    // Anonymised real-bill pilot values; no identifiers.
-    state.bill = { units: 140, fixed: 450, other: -2.48, printed: 574 };
-    state.gruha = { sanctionedKw: 3, entitlementUnits: 54, otherAdjustment: -2.48, dangerThresholdUnits: 200 };
-    syncForecastFromBill("the real-bill example");
-    // Real-bill split estimate: geyser at measured pulse watts, not label.
-    state.inference = {
-      enabled: true,
-      days: KARNATAKA_INFERENCE_DEFAULTS.days,
-      selectedIds: [...KARNATAKA_INFERENCE_DEFAULTS.selectedIds],
-      wattsOverrides: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsOverrides },
-      wattsSource: { ...KARNATAKA_INFERENCE_DEFAULTS.wattsSource },
-    };
+  if (state.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id && !hasSubsidy()) {
+    // Selecting a preset never invents a subsidy: entitlement stays 0
+    // until the user enters subsidy units printed on their bill.
+    state.gruha.entitlementUnits = 0;
   }
+  if (state.tariffPreset !== KARNATAKA_LT1_GRUHA_JYOTHI.id) clearSubsidy();
+  syncForecastFromBill("your bill");
   render();
 });
 
@@ -2610,7 +2617,7 @@ async function handleBillFile(file, displayName) {
         <button type="button" class="btn primary" id="gFallbackBtn">Explain this</button></div>`;
       $("gFallbackBtn").addEventListener("click", () => {
         const v = Number($("gFallbackUnits").value);
-        if (v > 0) { state.bill.units = v; syncForecastFromBill("your bill"); render(); showReport(); }
+        if (v > 0) { clearSubsidy(); state.bill.units = v; state.bill.fixed = 0; state.bill.other = 0; state.bill.printed = 0; syncForecastFromBill("your bill"); render(); showReport(); }
       });
     }
   } catch (err) {
@@ -2643,6 +2650,12 @@ function renderExtracted(fields) {
         return `<div class="extracted-row"><label><strong>${label}</strong><span class="conf ${f.confidence}">${f.confidence}</span></label>
           <input data-guided-field="${key}" ${isText ? "" : 'type="number" min="0" step="0.01"'} value="${escapeHtml(f.value)}"></div>`;
       }).join("");
+    const subsidyDetected = fields.entitlementUnits || fields.subsidyUnits || fields.subsidyAmount;
+    if (!subsidyDetected) {
+      $("guidedConfirm").innerHTML += `<div class="extracted-row"><label><strong>Subsidy units (only if printed on your bill)</strong></label>
+        <input data-guided-field="subsidyUnits" type="number" min="0" step="1" placeholder="Leave blank if none"></div>
+        <p class="note">No subsidy was found on this bill, so none will be used.</p>`;
+    }
     if ($("gApplyBtn")) $("gApplyBtn").hidden = false;
   }
   const anyLow = rows.some(([key]) => fields[key].confidence === "low");
@@ -2650,12 +2663,13 @@ function renderExtracted(fields) {
     (anyLow ? "Some values are low confidence — check and edit them, then Apply anyway; nothing is hidden. " : "") +
     "Nothing has been applied yet. Press Apply and EVERYTHING recalculates from this bill: " +
     "breakdown, appliance split, month-end forecast, graph, daily budget and suggestions. " +
-    "If entitlement or subsidy units are present, the Karnataka LT-1 + Gruha Jyothi preset is selected.";
+    "A subsidy is used only if it is printed on this bill or you add it above.";
 }
 
 $("billApplyBtn").addEventListener("click", () => {
   const get = (key) => {
-    const el = document.querySelector(`[data-ocr-field="${key}"]`);
+    const el = document.querySelector(`[data-ocr-field="${key}"]`) ||
+      document.querySelector(`[data-guided-field="${key}"]`);
     return el && el.value !== "" ? Number(el.value) : null;
   };
   let units = get("units");
@@ -2663,17 +2677,24 @@ $("billApplyBtn").addEventListener("click", () => {
   if (units === null && prevR !== null && currR !== null && currR > prevR) units = currR - prevR;
   const fixed = get("fixedCharges"),
         other = get("otherCharges"), payable = get("amountPayable"),
-        entitlement = get("entitlementUnits"), subsidy = get("subsidyUnits");
+        entitlement = get("entitlementUnits"), subsidy = get("subsidyUnits"),
+        subsidyAmount = get("subsidyAmount"), chargeable = get("chargeableUnits");
   if (units !== null) state.bill.units = units;
   if (fixed !== null) state.bill.fixed = fixed;
   if (other !== null) state.bill.other = other;
   if (payable !== null) state.bill.printed = payable;
-  if (entitlement !== null || subsidy !== null) {
+  const subsidyUnits = entitlement ?? subsidy ??
+    (subsidyAmount !== null && chargeable !== null && units !== null && units > chargeable
+      ? units - chargeable : null);
+  if (subsidyUnits !== null && subsidyUnits > 0) {
+    state.hasSubsidy = true; state.subsidySource = "uploaded bill";
     state.tariffPreset = KARNATAKA_LT1_GRUHA_JYOTHI.id;
-    state.gruha.entitlementUnits = entitlement ?? subsidy;
+    state.gruha.entitlementUnits = subsidyUnits;
     if (fixed !== null && fixed > 0) state.gruha.sanctionedKw = Math.round((fixed / 150) * 10) / 10;
     state.gruha.otherAdjustment = other ?? 0;
     state.inference.enabled = true;
+  } else {
+    clearSubsidy(); // no subsidy on this bill -> none anywhere
   }
   const derived = syncForecastFromBill("your uploaded bill");
   render();
@@ -2719,7 +2740,7 @@ $("billSampleBtn").addEventListener("click", async () => {
   try {
     setBillStatus("Loading the sample bill image…");
     $("billPreview").hidden = false;
-    const svgText = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"1060\" viewBox=\"0 0 800 1060\">\n  <rect width=\"800\" height=\"1060\" fill=\"#ffffff\"/>\n  <rect x=\"24\" y=\"24\" width=\"752\" height=\"1012\" fill=\"none\" stroke=\"#1a1a18\" stroke-width=\"3\"/>\n  <text x=\"400\" y=\"84\" text-anchor=\"middle\" font-family=\"Arial, sans-serif\" font-size=\"34\" font-weight=\"bold\" fill=\"#1a1a18\">SAMPLE ELECTRICITY BILL</text>\n  <text x=\"400\" y=\"122\" text-anchor=\"middle\" font-family=\"Arial, sans-serif\" font-size=\"20\" fill=\"#44423c\">Sample data for testing bill photo reading - not a real bill</text>\n  <line x1=\"56\" y1=\"150\" x2=\"744\" y2=\"150\" stroke=\"#1a1a18\" stroke-width=\"2\"/>\n  <g font-family=\"Arial, sans-serif\" font-size=\"27\" fill=\"#1a1a18\">\n    <text x=\"64\" y=\"216\">Billing Period: 01/12/2026 to 31/12/2026</text>\n    <text x=\"64\" y=\"282\">Previous Reading: 1286</text>\n    <text x=\"64\" y=\"348\">Current Reading: 1754</text>\n    <text x=\"64\" y=\"414\">Units Consumed: 468</text>\n    <line x1=\"56\" y1=\"458\" x2=\"744\" y2=\"458\" stroke=\"#b9b3a2\" stroke-width=\"2\"/>\n    <text x=\"64\" y=\"524\">Energy Charges: Rs 2744.00</text>\n    <text x=\"64\" y=\"590\">Fixed Charges: Rs 150.00</text>\n    <text x=\"64\" y=\"656\">Other Charges: Rs 110.00</text>\n    <line x1=\"56\" y1=\"700\" x2=\"744\" y2=\"700\" stroke=\"#1a1a18\" stroke-width=\"2\"/>\n    <text x=\"64\" y=\"776\" font-size=\"34\" font-weight=\"bold\">Amount Payable: Rs 3004.00</text>\n    <text x=\"64\" y=\"852\" font-size=\"22\" fill=\"#44423c\">Due Date: 15/01/2027</text>\n    <text x=\"64\" y=\"912\" font-size=\"22\" fill=\"#44423c\">Tariff: Domestic - sample slab rates apply</text>\n  </g>\n</svg>\n";
+    const svgText = await (await fetch("sample-bill.svg")).text();
     const img = new Image();
     const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
     await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
@@ -2894,7 +2915,7 @@ function guidedCards() {
       headline: `You used ${units} units last month and paid ${inr(payable)}.`,
       big: `${perDay.toFixed(1)} <small>units a day · about ${inr(payable / Math.max(1, cycle))} a day</small>`,
       body: isGruha
-        ? `Of your ${units} units, ${Math.min(units, entitlement)} were inside your subsidy entitlement${entLeft ? ` (${entLeft} entitlement units were left unused)` : ""} and ${chargeable} units were charged at the full rate. That split is why the bill is ${inr(payable)} and not higher.`
+        ? `Of your ${units} units, ${Math.min(units, entitlement)} were inside the subsidy entitlement on your bill${entLeft ? ` (${entLeft} entitlement units were left unused)` : ""} and ${chargeable} units were charged at the full rate. That split is why the bill is ${inr(payable)} and not higher.`
         : `That is an average of ₹${bill.effectiveRate} for every unit, including fixed charges.` },
     { title: "Where the money went",
       headline: isGruha ? `The bill was ${inr(bill.grossSubtotal)} before subsidy. The subsidy took off ${inr(bill.subsidy)}.` : `Here is every part of your ${inr(bill.total)} bill.`,
@@ -2956,7 +2977,7 @@ $("gExampleBtn").addEventListener("click", () => {
 $("gManualBtn").addEventListener("click", () => {
   const v = Number($("gManualUnits").value);
   if (!(v > 0)) { $("gManualUnits").focus(); return; }
-  state.bill.units = v; state.bill.printed = 0;
+  clearSubsidy(); state.bill.units = v; state.bill.fixed = 0; state.bill.other = 0; state.bill.printed = 0;
   syncForecastFromBill("your bill");
   render(); showReport();
 });

@@ -281,6 +281,11 @@ select { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-r
 #guidedPreview{max-width:220px;border:1px solid var(--line);border-radius:8px;margin:12px 0}
 .advanced-link{display:block;margin:18px auto;background:none;border:none;color:var(--muted);text-decoration:underline;cursor:pointer;font-size:.95rem}
 @media(max-width:560px){.g-step{padding:24px 18px}.g-title{font-size:1.6rem}.g-bignum{font-size:2.5rem}}
+
+.chart-line{stroke-dasharray:100;stroke-dashoffset:100;animation:chartdraw 1.1s ease forwards}
+@keyframes chartdraw{to{stroke-dashoffset:0}}
+.chart-bar{transform-origin:bottom;animation:chartbar .7s ease}
+@keyframes chartbar{from{opacity:0}to{opacity:1}}
 </style>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%231a1a18'/><polyline points='3,16 10,16 13,7 17,25 20,16 29,16' fill='none' stroke='%23d97706' stroke-width='2.5'/></svg>">
 </head>
@@ -2232,32 +2237,69 @@ function renderForecast(fc, slabErr) {
   drawChart(fc);
 }
 
+// Forecast chart — fixed meaningful axis so different bills LOOK different.
+// (Bug: axis auto-normalised to projected units, so every bill drew the
+// same diagonal ending near the top — the graph looked static.)
+function chartGeometry({ projectedUnits, unitsSoFar, daysElapsed, daysRemaining, targetUnits = 0, threshold = 0 }) {
+  const totalDays = Math.max(1, daysElapsed + daysRemaining);
+  // Fixed floor of 300 units; only grows in whole 100s above that.
+  const maxY = Math.max(300, Math.ceil(Math.max(projectedUnits, threshold, targetUnits) / 100) * 100);
+  const X = (d) => 48 + (d / totalDays) * 520;
+  const Y = (u) => 185 - (u / maxY) * 155;
+  const unitsAt = (d) => d <= daysElapsed
+    ? (unitsSoFar / Math.max(1, daysElapsed)) * d
+    : unitsSoFar + ((projectedUnits - unitsSoFar) / Math.max(1, daysRemaining)) * (d - daysElapsed);
+  const pts = [];
+  for (let d = 0; d <= totalDays; d++) pts.push([X(d), Y(unitsAt(d)), unitsAt(d)]);
+  const weeks = [7, 14, 21, 28, totalDays].filter((d, i, a) => d <= totalDays && a.indexOf(d) === i)
+    .map((d) => ({ day: d, units: Math.round(unitsAt(d)), x: X(d), y: Y(unitsAt(d)) }));
+  return { totalDays, maxY, X, Y, pts, weeks,
+    endpoint: { x: X(totalDays), y: Y(projectedUnits) },
+    today: { x: X(daysElapsed), y: Y(unitsSoFar) } };
+}
+
+function chartSvg(fc, forecastState) {
+  const isGruha = fc.tariffPreset === "karnataka-lt1-gruha-jyothi";
+  const threshold = isGruha ? fc.dangerThreshold : (fc.crossing?.threshold ?? 0);
+  const entitlement = isGruha ? fc.entitlementUnits : 0;
+  const g = chartGeometry({ projectedUnits: fc.projectedUnits, unitsSoFar: forecastState.unitsSoFar,
+    daysElapsed: forecastState.daysElapsed, daysRemaining: forecastState.daysRemaining,
+    targetUnits: fc.targetUnits || 0, threshold: threshold || 0 });
+  const { X, Y, maxY } = g;
+  const inr = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
+  const grid = [];
+  for (let u = 0; u <= maxY; u += 100) grid.push(
+    `<line x1="48" y1="${Y(u)}" x2="568" y2="${Y(u)}" stroke="#e3ddd0" stroke-width="1"/>` +
+    `<text x="42" y="${Y(u) + 4}" text-anchor="end" fill="#6f6c63" font-size="11">${u}</text>`);
+  const bars = g.weeks.map((w) =>
+    `<rect class="chart-bar" x="${(w.x - 13).toFixed(1)}" y="${w.y.toFixed(1)}" width="26" height="${(185 - w.y).toFixed(1)}" fill="#f0d9b5"/>` +
+    `<text x="${w.x.toFixed(1)}" y="${(w.y - 6).toFixed(1)}" text-anchor="middle" fill="#92400e" font-size="11" font-weight="600">${w.units}</text>` +
+    `<text x="${w.x.toFixed(1)}" y="202" text-anchor="middle" fill="#6f6c63" font-size="10">day ${w.day}</text>`).join("");
+  const line = g.pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+  const over = threshold ? g.pts.filter((p) => p[2] >= threshold) : [];
+  const overLine = over.length > 1
+    ? `<polyline points="${over.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ")}" fill="none" stroke="#b91c1c" stroke-width="3.5" stroke-linejoin="round"/>` : "";
+  const targetLine = fc.targetUnits ? `<line x1="48" y1="${Y(fc.targetUnits)}" x2="568" y2="${Y(fc.targetUnits)}" stroke="#166534" stroke-dasharray="2 5" stroke-width="1.5"/>
+    <text x="52" y="${Y(fc.targetUnits) - 6}" fill="#166534" font-size="11">your target ${fc.targetUnits} units</text>` : "";
+  const threshLine = threshold ? `<line x1="48" y1="${Y(threshold)}" x2="568" y2="${Y(threshold)}" stroke="#b91c1c" stroke-dasharray="6 5" stroke-width="1.5"/>
+    <text x="52" y="${Y(threshold) - 6}" fill="#b91c1c" font-size="11">${isGruha ? `danger line ${threshold} units` : `costly slab ${threshold} units (₹${fc.topRate}/unit)`}</text>` : "";
+  const entLine = entitlement ? `<line x1="48" y1="${Y(entitlement)}" x2="568" y2="${Y(entitlement)}" stroke="#92400e" stroke-dasharray="3 5" stroke-width="1.5"/>
+    <text x="52" y="${Y(entitlement) + 14}" fill="#92400e" font-size="11">subsidy entitlement ${entitlement} units</text>` : "";
+  return `${grid.join("")}${bars}${targetLine}${threshLine}${entLine}
+    <polyline class="chart-line" pathLength="100" points="${line}" fill="none" stroke="#b45309" stroke-width="3" stroke-linejoin="round"/>
+    ${overLine}
+    <circle cx="${g.today.x}" cy="${g.today.y}" r="4.5" fill="#1a1a18"/>
+    <text x="${g.today.x + 9}" y="${g.today.y - 9}" fill="#1a1a18" font-size="11">today: ${forecastState.unitsSoFar} units</text>
+    <circle cx="${g.endpoint.x}" cy="${g.endpoint.y}" r="5" fill="${threshold && fc.projectedUnits >= threshold ? "#b91c1c" : "#b45309"}"/>
+    <text x="${g.endpoint.x - 6}" y="${Math.max(14, g.endpoint.y - 12)}" text-anchor="end" fill="#1a1a18" font-size="12" font-weight="700">month end: ${fc.projectedUnits} units · ${inr(fc.projectedBill.total)}</text>
+    <text x="52" y="24" fill="#44423c" font-size="12">climbing at +${fc.burnPerDay} units/day</text>
+    <text x="568" y="216" text-anchor="end" fill="#6f6c63" font-size="10">bars = units used by that day · axis fixed, max ${maxY} units</text>`;
+}
+
 function drawChart(fc, svgId = "forecastChart") {
   const svg = $(svgId); if (!svg) return;
-  const totalDays = Math.max(1, state.forecast.daysElapsed + state.forecast.daysRemaining);
-  const isGruha = fc.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
-  const threshold = isGruha ? fc.dangerThreshold : (fc.crossing.threshold ?? fc.projectedUnits);
-  const entitlement = isGruha ? fc.entitlementUnits : null;
-  const maxY = Math.max(fc.projectedUnits, threshold, entitlement || 0) * 1.15;
-  const X = (d) => 45 + (d / totalDays) * 530;
-  const Y = (u) => 190 - (u / maxY) * 165;
-  const pts = [];
-  for (let d = 0; d <= totalDays; d++) {
-    const u = d <= state.forecast.daysElapsed
-      ? (state.forecast.unitsSoFar / Math.max(1, state.forecast.daysElapsed)) * d
-      : state.forecast.unitsSoFar + fc.burnPerDay * (d - state.forecast.daysElapsed);
-    pts.push(`${X(d).toFixed(1)},${Y(u).toFixed(1)}`);
-  }
-  svg.innerHTML = `
-    <line x1="45" y1="${Y(threshold)}" x2="575" y2="${Y(threshold)}" stroke="#b91c1c" stroke-dasharray="6 5" stroke-width="1.5"/>
-    <text x="50" y="${Y(threshold) - 8}" fill="#b91c1c" font-size="12">${isGruha ? `user-set danger target ${threshold} units` : `costly slab ${threshold} units (₹${fc.topRate}/unit)`}</text>
-    ${entitlement ? `<line x1="45" y1="${Y(entitlement)}" x2="575" y2="${Y(entitlement)}" stroke="#92400e" stroke-dasharray="3 5" stroke-width="1.5"/>
-    <text x="50" y="${Y(entitlement) - 8}" fill="#92400e" font-size="12">subsidy entitlement ${entitlement} units</text>` : ""}
-    <polyline points="${pts.join(" ")}" fill="none" stroke="#b45309" stroke-width="2.5" stroke-linejoin="round"/>
-    <circle cx="${X(state.forecast.daysElapsed)}" cy="${Y(state.forecast.unitsSoFar)}" r="4.5" fill="#1a1a18"/>
-    <text x="${X(state.forecast.daysElapsed) + 10}" y="${Y(state.forecast.unitsSoFar) - 10}" fill="#1a1a18" font-size="12">today: ${state.forecast.unitsSoFar} units</text>
-    <text x="50" y="212" fill="#6f6c63" font-size="11">days</text>
-    <text x="470" y="212" fill="#6f6c63" font-size="11">projected ${fc.projectedUnits} units</text>`;
+  svg.setAttribute("viewBox", "0 0 620 220");
+  svg.innerHTML = chartSvg(fc, state.forecast);
 }
 
 function renderActions(actions) {

@@ -3,6 +3,7 @@ import { applianceMonthlyKwh, totalDailyKwh, rankCulprits, forecast, rankedActio
 import { intervalForWatts, detectBlinks, estimateWatts, classifyJump } from "./js/pulse.js";
 import { explain, pulseVerdict } from "./js/agent.js";
 import { parseBillText, BILL_FIELD_LABELS } from "./js/bill-ocr.js";
+import { chartSvg } from "./js/chart.js";
 import { APPLIANCE_PRIORS, KARNATAKA_INFERENCE_DEFAULTS, buildInferenceAppliances, inferApplianceSplit } from "./js/inference.js";
 
 const STORAGE_KEY = "nabz-state-v3"; // v3: subsidy only when on the bill // bumped: drops stale sample defaults
@@ -440,30 +441,8 @@ function renderForecast(fc, slabErr) {
 
 function drawChart(fc, svgId = "forecastChart") {
   const svg = $(svgId); if (!svg) return;
-  const totalDays = Math.max(1, state.forecast.daysElapsed + state.forecast.daysRemaining);
-  const isGruha = fc.tariffPreset === KARNATAKA_LT1_GRUHA_JYOTHI.id;
-  const threshold = isGruha ? fc.dangerThreshold : (fc.crossing.threshold ?? fc.projectedUnits);
-  const entitlement = isGruha ? fc.entitlementUnits : null;
-  const maxY = Math.max(fc.projectedUnits, threshold, entitlement || 0) * 1.15;
-  const X = (d) => 45 + (d / totalDays) * 530;
-  const Y = (u) => 190 - (u / maxY) * 165;
-  const pts = [];
-  for (let d = 0; d <= totalDays; d++) {
-    const u = d <= state.forecast.daysElapsed
-      ? (state.forecast.unitsSoFar / Math.max(1, state.forecast.daysElapsed)) * d
-      : state.forecast.unitsSoFar + fc.burnPerDay * (d - state.forecast.daysElapsed);
-    pts.push(`${X(d).toFixed(1)},${Y(u).toFixed(1)}`);
-  }
-  svg.innerHTML = `
-    <line x1="45" y1="${Y(threshold)}" x2="575" y2="${Y(threshold)}" stroke="#b91c1c" stroke-dasharray="6 5" stroke-width="1.5"/>
-    <text x="50" y="${Y(threshold) - 8}" fill="#b91c1c" font-size="12">${isGruha ? `user-set danger target ${threshold} units` : `costly slab ${threshold} units (₹${fc.topRate}/unit)`}</text>
-    ${entitlement ? `<line x1="45" y1="${Y(entitlement)}" x2="575" y2="${Y(entitlement)}" stroke="#92400e" stroke-dasharray="3 5" stroke-width="1.5"/>
-    <text x="50" y="${Y(entitlement) - 8}" fill="#92400e" font-size="12">subsidy entitlement ${entitlement} units</text>` : ""}
-    <polyline points="${pts.join(" ")}" fill="none" stroke="#b45309" stroke-width="2.5" stroke-linejoin="round"/>
-    <circle cx="${X(state.forecast.daysElapsed)}" cy="${Y(state.forecast.unitsSoFar)}" r="4.5" fill="#1a1a18"/>
-    <text x="${X(state.forecast.daysElapsed) + 10}" y="${Y(state.forecast.unitsSoFar) - 10}" fill="#1a1a18" font-size="12">today: ${state.forecast.unitsSoFar} units</text>
-    <text x="50" y="212" fill="#6f6c63" font-size="11">days</text>
-    <text x="470" y="212" fill="#6f6c63" font-size="11">projected ${fc.projectedUnits} units</text>`;
+  svg.setAttribute("viewBox", "0 0 620 220");
+  svg.innerHTML = chartSvg(fc, state.forecast);
 }
 
 function renderActions(actions) {

@@ -1,0 +1,197 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Nabz: Bill Ka Postmortem - deploy-ready backend.
+  HttpApi + Lambda (forecast, readings, pulse-estimate, bill-ocr via Textract, daily slab-alarm),
+  DynamoDB for readings/history, private S3 for bill/meter photos,
+  EventBridge daily schedule, SNS alerts.
+  NOT YET DEPLOYED - see DEPLOY.md. The static app works fully
+  offline/localStorage without this backend; this adds sync + alerts.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional email subscribed to the SNS slab-alert topic.
+      Leave empty to skip the subscription; confirm the SNS email after deploy.
+  StageName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+    Description: API stage name.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref ReadingsTable
+        PHOTOS_BUCKET: !Ref PhotosBucket
+        ALERT_TOPIC_ARN: !Ref AlertTopic
+        STAGE_NAME: !Ref StageName
+
+Resources:
+  # ---------------------------------------------------------------- API
+  NabzApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: ['Content-Type', 'Authorization']
+        MaxAge: 300
+
+  # ------------------------------------------------------------- Lambda
+  NabzFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'nabz-api-${StageName}'
+      CodeUri: lambda/
+      Handler: index.handler
+      Description: Nabz forecast / readings / pulse-estimate / daily slab alarm
+      # Least-privilege, scoped to exactly the resources below.
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ReadingsTable
+        - S3CrudPolicy:
+            BucketName: !Ref PhotosBucket
+        - Statement:
+            - Sid: PublishSlabAlertsOnly
+              Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref AlertTopic
+            - Sid: BillPhotoOcrOnly
+              Effect: Allow
+              # DetectDocumentText has no resource-level scoping; the photo
+              # itself is read from the private bucket via S3CrudPolicy.
+              Action: textract:DetectDocumentText
+              Resource: '*'
+      Events:
+        Forecast:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NabzApi
+            Path: /forecast
+            Method: POST
+        CreateReading:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NabzApi
+            Path: /readings
+            Method: POST
+        ListReadings:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NabzApi
+            Path: /readings
+            Method: GET
+        PulseEstimate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NabzApi
+            Path: /pulse-estimate
+            Method: POST
+        BillOcr:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref NabzApi
+            Path: /bill-ocr
+            Method: POST
+        DailySlabAlarm:
+          Type: Schedule
+          Properties:
+            # 03:30 UTC = 09:00 IST daily slab-alarm check.
+            Schedule: cron(30 3 * * ? *)
+            Name: !Sub 'nabz-daily-slab-alarm-${StageName}'
+            Description: Daily check - warn if costly-slab crossing is within 3 days
+            Input: '{"source":"nabz.slab-alarm","detail-type":"daily-check"}'
+            Enabled: true
+
+  # ----------------------------------------------------------- DynamoDB
+  # Single table, pk/sk. Readings: pk=HOUSEHOLD#<id>, sk=READING#<iso-date>.
+  # Forecast/history snapshots can use sk=FORECAST#<iso-date> in the same table.
+  ReadingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'nabz-readings-${StageName}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+      Tags:
+        - Key: Project
+          Value: nabz-bill-ka-postmortem
+
+  # ----------------------------------------------------------------- S3
+  # Private bucket for bill/meter photos. No public access, ever.
+  PhotosBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'nabz-photos-${AWS::AccountId}-${StageName}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Suspended
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-photos-after-180-days
+            Status: Enabled
+            ExpirationInDays: 180
+      Tags:
+        - Key: Project
+          Value: nabz-bill-ka-postmortem
+
+  # ---------------------------------------------------------------- SNS
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub 'nabz-slab-alerts-${StageName}'
+      DisplayName: Nabz slab alerts
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the Nabz HttpApi (set this as the API base URL in the app)
+    Value: !Sub 'https://${NabzApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}'
+  PhotosBucketName:
+    Description: Private S3 bucket for bill/meter photos
+    Value: !Ref PhotosBucket
+  ReadingsTableName:
+    Description: DynamoDB table for readings/history
+    Value: !Ref ReadingsTable
+  AlertTopicArn:
+    Description: SNS topic for slab-crossing alerts
+    Value: !Ref AlertTopic
+  LambdaFunctionName:
+    Description: Lambda function name (logs in CloudWatch)
+    Value: !Ref NabzFunction

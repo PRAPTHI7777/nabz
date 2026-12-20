@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="620" viewBox="0 0 1080 620" role="img" aria-label="Nabz architecture diagram">
+  <title>Nabz: Bill Ka Postmortem — Architecture</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#f5b942"/>
+    </marker>
+    <style>
+      .bg { fill: #14100c; }
+      .box { fill: #211a12; stroke: #f5b942; stroke-width: 1.6; rx: 12; }
+      .box-soft { fill: #1c1710; stroke: #8a6d3b; stroke-width: 1.2; rx: 12; }
+      .title { fill: #ffd98a; font-family: system-ui, Segoe UI, Roboto, sans-serif; font-size: 17px; font-weight: 700; }
+      .head { fill: #fff3d6; font-family: system-ui, Segoe UI, Roboto, sans-serif; font-size: 15px; font-weight: 700; }
+      .body { fill: #e8dcc4; font-family: system-ui, Segoe UI, Roboto, sans-serif; font-size: 12.5px; }
+      .small { fill: #b8a888; font-family: system-ui, Segoe UI, Roboto, sans-serif; font-size: 11.5px; }
+      .edge { stroke: #f5b942; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .edge-label { fill: #ffd98a; font-family: system-ui, Segoe UI, Roboto, sans-serif; font-size: 11.5px; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1080" height="620"/>
+
+  <text class="title" x="40" y="44">Nabz: Bill Ka Postmortem</text>
+  <text class="small" x="40" y="66">Bill ka postmortem, meter ki nabz se. — deterministic engines decide numbers; agent only explains.</text>
+
+  <!-- Browser app -->
+  <rect class="box" x="40" y="110" width="300" height="300"/>
+  <text class="head" x="64" y="142">Browser / Phone App</text>
+  <text class="body" x="64" y="168">index.html + js/ ES modules</text>
+  <text class="body" x="64" y="192">tariff.js · forecast.js</text>
+  <text class="body" x="64" y="214">pulse.js · agent.js</text>
+  <text class="body" x="64" y="246">📷 Camera reads meter LED</text>
+  <text class="small" x="64" y="268">W = 3,600,000 / (imp/kWh × Δt s)</text>
+  <text class="body" x="64" y="298">Postmortem · Pulse · Forecast</text>
+  <text class="body" x="64" y="320">Readings + drift · agent report</text>
+  <text class="body" x="64" y="352">localStorage — works offline</text>
+  <text class="small" x="64" y="376">measured / manual / inferred labels</text>
+
+  <!-- Amplify -->
+  <rect class="box-soft" x="40" y="450" width="300" height="86"/>
+  <text class="head" x="64" y="482">AWS Amplify Hosting</text>
+  <text class="body" x="64" y="506">Static site + HTTPS</text>
+  <text class="small" x="64" y="526">(camera needs HTTPS / localhost)</text>
+  <path class="edge" d="M 190 450 L 190 414"/>
+  <text class="edge-label" x="200" y="438">serves app</text>
+
+  <!-- API Gateway -->
+  <rect class="box" x="450" y="110" width="250" height="120"/>
+  <text class="head" x="474" y="142">API Gateway (HttpApi)</text>
+  <text class="body" x="474" y="168">POST /forecast</text>
+  <text class="body" x="474" y="190">POST + GET /readings</text>
+  <text class="body" x="474" y="212">POST /pulse-estimate</text>
+
+  <path class="edge" d="M 340 190 L 446 190"/>
+  <text class="edge-label" x="356" y="178">sync + alerts</text>
+  <text class="small" x="352" y="208">(optional)</text>
+
+  <!-- Lambda -->
+  <rect class="box" x="450" y="290" width="250" height="120"/>
+  <text class="head" x="474" y="322">Lambda (nodejs20.x)</text>
+  <text class="body" x="474" y="348">Forecast / readings / pulse</text>
+  <text class="body" x="474" y="370">Daily slab-alarm check</text>
+  <text class="small" x="474" y="392">least-privilege IAM</text>
+
+  <path class="edge" d="M 575 230 L 575 286"/>
+
+  <!-- DynamoDB -->
+  <rect class="box" x="810" y="110" width="230" height="100"/>
+  <text class="head" x="834" y="142">DynamoDB</text>
+  <text class="body" x="834" y="168">Readings + history (pk/sk)</text>
+  <text class="small" x="834" y="190">on-demand billing</text>
+
+  <!-- S3 -->
+  <rect class="box" x="810" y="240" width="230" height="100"/>
+  <text class="head" x="834" y="272">S3 (private)</text>
+  <text class="body" x="834" y="298">Bill / meter photos</text>
+  <text class="small" x="834" y="320">public access blocked</text>
+
+  <path class="edge" d="M 700 330 C 760 300, 760 190, 806 165"/>
+  <path class="edge" d="M 700 365 L 806 300"/>
+
+  <!-- EventBridge -->
+  <rect class="box-soft" x="450" y="450" width="250" height="86"/>
+  <text class="head" x="474" y="482">EventBridge</text>
+  <text class="body" x="474" y="506">Daily 09:00 IST schedule</text>
+  <text class="small" x="474" y="526">crossing ≤ 3 days?</text>
+  <path class="edge" d="M 575 450 L 575 414"/>
+  <text class="edge-label" x="585" y="438">invokes</text>
+
+  <!-- SNS -->
+  <rect class="box" x="810" y="450" width="230" height="86"/>
+  <text class="head" x="834" y="482">SNS Alert</text>
+  <text class="body" x="834" y="506">Email: costly slab soon</text>
+  <text class="small" x="834" y="526">before the January bill</text>
+  <path class="edge" d="M 700 390 C 780 420, 760 480, 806 490"/>
+  <text class="edge-label" x="724" y="452">publish</text>
+
+  <text class="small" x="40" y="590">Backend is deploy-ready (aws/template.yaml + aws/lambda/index.mjs), not yet deployed — see aws/DEPLOY.md. App is complete offline without it.</text>
+</svg>

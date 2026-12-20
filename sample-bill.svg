@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1060" viewBox="0 0 800 1060">
+  <rect width="800" height="1060" fill="#ffffff"/>
+  <rect x="24" y="24" width="752" height="1012" fill="none" stroke="#1a1a18" stroke-width="3"/>
+  <text x="400" y="84" text-anchor="middle" font-family="Arial, sans-serif" font-size="34" font-weight="bold" fill="#1a1a18">SAMPLE ELECTRICITY BILL</text>
+  <text x="400" y="122" text-anchor="middle" font-family="Arial, sans-serif" font-size="20" fill="#44423c">Sample data for testing bill photo reading - not a real bill</text>
+  <line x1="56" y1="150" x2="744" y2="150" stroke="#1a1a18" stroke-width="2"/>
+  <g font-family="Arial, sans-serif" font-size="27" fill="#1a1a18">
+    <text x="64" y="216">Billing Period: 01/12/2026 to 31/12/2026</text>
+    <text x="64" y="282">Previous Reading: 1286</text>
+    <text x="64" y="348">Current Reading: 1754</text>
+    <text x="64" y="414">Units Consumed: 468</text>
+    <line x1="56" y1="458" x2="744" y2="458" stroke="#b9b3a2" stroke-width="2"/>
+    <text x="64" y="524">Energy Charges: Rs 2744.00</text>
+    <text x="64" y="590">Fixed Charges: Rs 150.00</text>
+    <text x="64" y="656">Other Charges: Rs 110.00</text>
+    <line x1="56" y1="700" x2="744" y2="700" stroke="#1a1a18" stroke-width="2"/>
+    <text x="64" y="776" font-size="34" font-weight="bold">Amount Payable: Rs 3004.00</text>
+    <text x="64" y="852" font-size="22" fill="#44423c">Due Date: 15/01/2027</text>
+    <text x="64" y="912" font-size="22" fill="#44423c">Tariff: Domestic - sample slab rates apply</text>
+  </g>
+</svg>
